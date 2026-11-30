@@ -39,6 +39,7 @@ from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, 
 from TileSeqDemux.classify import POLICIES, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
+from TileSeqDemux.report import IntegrityError
 from TileSeqDemux.rules import REPORTS, Rule, RuleSet
 
 LOGGER_NAME = "tileseq_demux"
@@ -86,6 +87,7 @@ FAILURE_REASONS = {
     AlignmentFormatError: str,
     FastqFormatError: str,
     JobCheckError: str,
+    IntegrityError: str,
     OutputFolderError: str,
 }
 
@@ -109,6 +111,7 @@ class RunSettings:
     bowtie2: str = "bowtie2"
     bowtie2_build: str = "bowtie2-build"
     tool_version: str = ""              # tileseq_demux's own version, recorded and part of the fingerprint
+    verify_all: bool = False            # --resume also re-reads the files of finished jobs, not only their sizes
 
     def details(self, context=None):
         return {"threads": self.threads, "min_cover": self.min_cover, "ambiguous": self.ambiguous,
@@ -377,15 +380,17 @@ class DemuxJobManager:
     """Runs the jobs of a plan in an output folder. The caller makes the manifest and calls folder.finish() afterwards.
 
     `integrity_check(job, files, result)`, if given, is called after a job's pass and before its files are committed. It
-    raises if the files cannot be trusted."""
+    raises if the files cannot be trusted. `finished_check(job, record)`, if given, is used when --resume is asked to
+    re-read the finished jobs too (settings.verify_all). It returns a list of problems, empty when the files are fine."""
 
-    def __init__(self, sheet, plan, folder, raw_folder, settings=None, integrity_check=None):
+    def __init__(self, sheet, plan, folder, raw_folder, settings=None, integrity_check=None, finished_check=None):
         self.sheet = sheet
         self.plan = plan
         self.folder = folder
         self.raw_folder = raw_folder
         self.settings = settings or RunSettings()
         self._integrity_check = integrity_check
+        self._finished_check = finished_check
         self._groups = {group.shared: group for group in sheet.groups}
         self._bowtie2_version = None
         self._reference = None
@@ -430,7 +435,10 @@ class DemuxJobManager:
     def _changed_files(self, finished):
         files = (RecordedFile(finished.job, name, self.folder.path_of(name), info.get("size"))
                  for name, info in finished.record.get("files", {}).items())
-        return list(itertools.chain.from_iterable(RECORDED_FILE_RULES.check(file).problems for file in files))
+        problems = list(itertools.chain.from_iterable(RECORDED_FILE_RULES.check(file).problems for file in files))
+        if self.settings.verify_all and self._finished_check is not None and not problems:      # re-read what is there
+            problems += self._finished_check(finished.job, finished.record)
+        return problems
 
     # -- running ------------------------------------------------------------------------------------------------
     def _run_jobs(self, mode):

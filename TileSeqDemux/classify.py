@@ -138,7 +138,7 @@ class PairClassifier:
         return Assignment(AMBIGUOUS, tuple(self._policy(hits)))
 
 
-def _region_order(label):
+def region_order(label):
     """Tile numbers in numeric order, then the other labels alphabetically."""
     return (not label.isdigit(), int(label) if label.isdigit() else 0, label)
 
@@ -172,4 +172,4 @@ class Tally:
         """Everything the run record needs, as plain numbers."""
         return {"pairs_in": self.pairs_in, "assigned": self.assigned, "unassigned": self.unassigned,
                 "categories": dict(sorted(self.categories.items())), "written": dict(self.written),
-                "off_tile_regions": dict(sorted(self.off_tile_regions.items(), key=lambda item: _region_order(item[0])))}
+                "off_tile_regions": dict(sorted(self.off_tile_regions.items(), key=lambda item: region_order(item[0])))}
