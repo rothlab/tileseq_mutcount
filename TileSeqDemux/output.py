@@ -70,6 +70,7 @@ class FolderState(Enum):
     COMPLETE = "complete"       # a finished run of ours
     FOREIGN = "foreign"         # something that is not ours, or not a folder
 
+
 class FolderFacts(NamedTuple):
     """The three yes/no facts that settle what a folder holds."""
     missing_or_empty: bool    # there is nothing there yet
@@ -210,12 +211,28 @@ class OutputFolder:
     def path_of(self, name):
         return os.path.join(self.path, name)
 
+    def job_folder(self, job):
+        """The folder of a job's logs and record, demux_logs/jobs/<job>/. It is made by whoever first writes into it."""
+        return os.path.join(self.logs, JOBS_NAME, job)
+
     def job_record_path(self, job):
         return os.path.join(self.logs, JOBS_NAME, job, JOB_RECORD_NAME)
 
     def completed_jobs(self):
         """The jobs of the plan that have a job record, which is written last."""
         return {job for job in self.plan.jobs if os.path.isfile(self.job_record_path(job))}
+
+    def recorded_jobs(self):
+      """Every job with a record in the folder, including jobs that are no longer in the plan."""
+      jobs_folder = os.path.join(self.logs, JOBS_NAME)
+      if not os.path.isdir(jobs_folder):
+          return set()
+      return {job for job in os.listdir(jobs_folder) if os.path.isfile(self.job_record_path(job))}
+
+    def read_job_record(self, job):
+        """The job's record as a dict, or an empty dict if it has none or it cannot be read."""
+        return self._read_json(self.job_record_path(job))
+
 
     # -- starting a run -----------------------------------------------------------------------------------------
     def prepare(self, mode):
@@ -308,6 +325,12 @@ class OutputFolder:
         self.update_run_record(status="failed", failed_job=job, reason=reason, finished=_now(),
                                jobs_complete=len(self.completed_jobs()), jobs_total=len(self.plan.jobs))
         self._write_marker(failed_job=job, reason=reason)
+
+    def write_job_record(self, job, record):
+        """Write the job's record, the last thing a job does: once it is there the job counts as complete, so it is
+        written whole and renamed into place."""
+        os.makedirs(self.job_folder(job), exist_ok=True)
+        self._write_text(self.job_record_path(job), json.dumps(record, indent=2, sort_keys=True) + "\n")
 
     def write_report(self, name, text):
         """Write a report at the top of the folder (the manifest). It is written whole and renamed into place."""
