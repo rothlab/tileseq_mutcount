@@ -89,6 +89,7 @@ class AlignmentStream:
         if self._name != read_id:
             return None
         alignment = parse_sam_line(self._line)
+        self.reads_aligned += 1
         while self._name == read_id:        # any further lines for the same read are skipped
             self._advance()
         return alignment

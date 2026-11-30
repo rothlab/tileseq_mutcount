@@ -432,8 +432,7 @@ class CancellationTests(RunTestCase):
         with self.assertRaises(J.RunCancelled):
             manager.run(O.RunMode.NEW)
         for mate in (1, 2):
-            with self.assertRaises(ProcessLookupError):
-                os.kill(self.standin.pid(mate), 0)                          # neither bowtie2 is left running
+            self.assertTrue(self.standin.is_gone(self.standin.pid(mate)))     # neither bowtie2 is left running
         self.assertEqual(self.tmp_files(), [])
         with open(self.path(O.MARKER_NAME)) as handle:
             self.assertIn("cancelled by signal SIGTERM", handle.read())

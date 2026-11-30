@@ -19,12 +19,14 @@ writes bowtie2's summary to stderr, as bowtie2 does. Its behaviour is set by the
     fail_build=1        (bowtie2-build) fail
     only_for=ID         behave as set only for the files of sample ID (the file name starts with ID_)
 
-It records how it was called in calls.log (and build_calls.log), and its process ID in pid.R1 and pid.R2.
+It records how it was called in calls.log (and build_calls.log), and its process ID in pid.R1 and pid.R2. Like the real
+bowtie2, the command is a wrapper that starts the aligner as another process, and the process ID is the aligner's.
 """
 import gzip
 import os
 import stat
 import sys
+import time
 
 CDS_START = 111          # the CDS start of the sheet in test_demux_sheet.make_sheet
 
@@ -128,6 +130,21 @@ if mode.get("fail_build"):
 sys.exit(0)
 '''
 
+def is_alive(pid):
+    """True if the process exists and is not a zombie. A process that has died stays a zombie until whatever started it
+    collects it, and that can take a moment, so os.kill(pid, 0) alone cannot tell the two apart."""
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+    except OSError:                                  # no /proc on this system: all that is left is to ask
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
 
 class StandIn:
     """The two stand-in programs in a folder. `bowtie2` and `build` are the paths to give the code under test."""
@@ -143,7 +160,7 @@ class StandIn:
             handle.write(script)
         wrapper = os.path.join(self.directory, name)
         with open(wrapper, "w") as handle:
-            handle.write(f'#!/bin/sh\nexec "{sys.executable}" "{script_path}" "$@"\n')
+             handle.write(f'#!/bin/sh\n"{sys.executable}" "{script_path}" "$@"\nexit $?\n')
         os.chmod(wrapper, os.stat(wrapper).st_mode | stat.S_IXUSR)
         return wrapper
 
@@ -156,6 +173,15 @@ class StandIn:
 
     def build_calls(self):
         return self._lines("build_calls.log")
+
+    @staticmethod
+    def is_gone(pid, seconds=5):
+        """True if the process is dead, allowing a moment for a signal that was just sent to take effect."""
+        deadline = time.time() + seconds
+        while is_alive(pid) and time.time() < deadline:
+            time.sleep(0.02)
+        return not is_alive(pid)
+    
 
     def pid(self, mate):
         path = os.path.join(self.directory, f"pid.R{mate}")

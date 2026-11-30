@@ -13,7 +13,7 @@ import time
 import unittest
 
 from TileSeqDemux import align as A
-from standin_aligner import JOB_97_CASES, StandIn, read_name, write_fastq_pair
+from standin_aligner import JOB_97_CASES, StandIn, is_alive, read_name, write_fastq_pair
 
 
 class StandInTestCase(unittest.TestCase):
@@ -212,8 +212,7 @@ class RunTests(StandInTestCase):
             first.stream()
             second.stream()
             self.assertTrue(self.standin.pid(1) and self.standin.pid(2))
-            os.kill(self.standin.pid(1), 0)
-            os.kill(self.standin.pid(2), 0)
+            self.assertTrue(is_alive(self.standin.pid(1)) and is_alive(self.standin.pid(2)))
 
     def test_a_process_that_is_running_or_has_finished_well_is_not_a_failure(self):
         with self.aligner(1) as aligner:
@@ -231,9 +230,8 @@ class RunTests(StandInTestCase):
             aligner.start()
             aligner.stream()                              # waits until it has written its first line
             pid = self.standin.pid(1)
-            os.kill(pid, 0)                               # it is running
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)                               # and now it is gone
+            self.assertTrue(is_alive(pid))
+        self.assertTrue(self.standin.is_gone(pid))                            # and now it is gone
 
     def test_an_error_inside_the_with_block_still_stops_the_process(self):
         self.standin.set_mode(stall_after=1)
@@ -242,8 +240,39 @@ class RunTests(StandInTestCase):
                 aligner.start()
                 aligner.stream()
                 raise RuntimeError("the job failed")
-        with self.assertRaises(ProcessLookupError):
-            os.kill(self.standin.pid(1), 0)
+        self.assertTrue(self.standin.is_gone(self.standin.pid(1)))
+
+    def test_the_wrapper_and_the_aligner_it_started_are_both_stopped(self):
+        self.standin.set_mode(stall_after=1)
+        with self.aligner(1) as aligner:
+            aligner.start()
+            aligner.stream()
+            wrapper, aligner_pid = aligner._process.pid, self.standin.pid(1)
+            self.assertNotEqual(wrapper, aligner_pid)                    # two processes, as with the real bowtie2
+        self.assertTrue(self.standin.is_gone(wrapper))
+        self.assertTrue(self.standin.is_gone(aligner_pid))
+
+    def test_bowtie2_leads_its_own_process_group_apart_from_this_process(self):
+        self.standin.set_mode(stall_after=1)
+        with self.aligner(1) as aligner:
+            aligner.start()
+            aligner.stream()
+            self.assertEqual(os.getpgid(self.standin.pid(1)), aligner._process.pid)
+            self.assertNotEqual(os.getpgid(self.standin.pid(1)), os.getpgid(0))
+
+    def test_a_run_that_is_refused_for_a_leftover_does_not_leave_bowtie2_running(self):
+        self.standin.set_mode(disorder=1, stall_after=9)             # after its last read it sleeps for half a minute
+        began = time.time()
+        with self.assertRaisesRegex(A.AlignerError, "not in input order"):
+            self.run_through(self.aligner(1))
+        self.assertLess(time.time() - began, 10)                      # it was stopped, not waited for
+        self.assertTrue(self.standin.is_gone(self.standin.pid(1)))
+
+    def test_closing_twice_is_fine(self):
+        aligner = self.aligner(1)
+        aligner.start()
+        aligner.close()
+        aligner.close()
 
     def test_an_aligner_that_is_not_there_is_named(self):
         with self.assertRaisesRegex(A.AlignerError, "cannot run .*nope"):
@@ -251,6 +280,83 @@ class RunTests(StandInTestCase):
 
     def test_closing_an_aligner_that_never_started_is_fine(self):
         self.aligner(1).close()
+
+    def test_using_an_aligner_before_start_says_what_to_do(self):
+        aligner = self.aligner(1)
+        with self.assertRaisesRegex(ValueError, "start\\(\\) must be called first"):
+            aligner.stream()
+        with self.assertRaisesRegex(ValueError, "start\\(\\) must be called first"):
+            aligner.raise_if_failed()
+        with self.assertRaisesRegex(ValueError, "start\\(\\) must be called first"):
+            aligner.check(A.AlignmentStream([]), 0)
+
+    def test_a_leftover_is_reported_alone_and_not_as_an_exit_code_of_a_process_that_was_stopped_on_purpose(self):
+        self.standin.set_mode(disorder=1)
+        with self.assertRaises(A.AlignerError) as caught:
+            self.run_through(self.aligner(1))
+        self.assertNotIn("exited with code", str(caught.exception))
+
+    def test_the_exit_message_is_the_same_in_the_middle_of_a_run_and_at_the_end(self):
+        self.standin.set_mode(exit_code=3)
+        with self.aligner(1) as aligner:
+            aligner.start()
+            stream = aligner.stream()
+            for name in self.names:
+                stream.take(name)
+            aligner._process.wait()
+            with self.assertRaises(A.AlignerError) as middle:
+                aligner.raise_if_failed()
+            with self.assertRaises(A.AlignerError) as end:
+                aligner.check(stream, len(self.names))
+        self.assertEqual(str(middle.exception), str(end.exception))
+        self.assertEqual(str(end.exception), A.EXIT_MESSAGE.format(mate=1, exit_code=3, log_path=os.path.join(self.root, "R1.log")))
+
+
+class AlignerRulesTests(unittest.TestCase):
+    """The rules that decide whether a finished bowtie2 run can be trusted, without any process."""
+
+    @staticmethod
+    def outcome(**changes):
+        facts = dict(mate=1, log_path="/x/R1.log", leftover=None, exit_code=0, reported_total=9, reported_aligned=7,
+                     pairs_seen=9, reads_aligned=7)
+        facts.update(changes)
+        return A.AlignerOutcome(**facts)
+
+    def problems(self, **changes):
+        return A.ALIGNER_RULES.check(self.outcome(**changes)).problems
+
+    def test_a_good_run_has_no_problem(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_stream_that_was_not_used_up(self):
+        self.assertEqual(self.problems(leftover=b"stranger\t0\tgene"),
+                         ["R1: bowtie2 output is not in input order or its read names do not match the FASTQ "
+                          "(left over: b'stranger\\t0\\tgene')"])
+
+    def test_only_the_first_80_bytes_of_a_leftover_line_are_shown(self):
+        self.assertNotIn("b" * 81, self.problems(leftover=b"b" * 500)[0])
+
+    def test_a_non_zero_exit(self):
+        self.assertEqual(self.problems(exit_code=3), ["bowtie2 for R1 exited with code 3; see /x/R1.log"])
+
+    def test_a_missing_summary(self):
+        self.assertEqual(self.problems(reported_total=None, reported_aligned=None), ["R1: no alignment summary in /x/R1.log"])
+
+    def test_counts_that_disagree(self):
+        self.assertEqual(self.problems(reported_total=11),
+                         ["R1: bowtie2 reports 11 reads and 7 aligned, but the pass saw 9 reads and 7 aligned; see /x/R1.log"])
+        self.assertEqual(self.problems(reads_aligned=6),
+                         ["R1: bowtie2 reports 9 reads and 7 aligned, but the pass saw 9 reads and 6 aligned; see /x/R1.log"])
+
+    def test_the_first_problem_hides_the_ones_that_mean_nothing_after_it(self):
+        """A stopped process has a meaningless exit code, a failed run has no summary worth comparing."""
+        self.assertEqual(len(self.problems(leftover=b"x", exit_code=-9, reported_total=None, reported_aligned=None)), 1)
+        self.assertIn("not in input order", self.problems(leftover=b"x", exit_code=-9)[0])
+        self.assertIn("exited with code 1", self.problems(exit_code=1, reported_total=None, reported_aligned=None)[0])
+        self.assertIn("no alignment summary", self.problems(reported_total=None, reported_aligned=None, pairs_seen=0)[0])
+
+    def test_the_rules_are_in_this_order(self):
+        self.assertEqual([rule.name for rule in A.ALIGNER_RULES.rules], ["not_used_up", "bad_exit", "no_summary", "counts_differ"])
 
 
 if __name__ == "__main__":
