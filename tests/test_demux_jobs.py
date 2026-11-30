@@ -413,6 +413,50 @@ class FailureTests(RunTestCase):
         with self.assertRaisesRegex(O.OutputFolderError, "--resume"):
             self.manager().run(O.RunMode.NEW)
 
+class MarkerDuringTheRunTests(RunTestCase):
+    @staticmethod
+    def marker_text(manager):
+        with open(manager.folder.marker) as handle:
+            return handle.read()
+
+    def test_while_a_job_runs_the_marker_names_it_and_counts_the_complete_jobs(self):
+        seen = {}
+        manager = self.manager(check=lambda job, files, result: seen.update({job: self.marker_text(manager)}))
+        manager.run(O.RunMode.NEW)
+        self.assertIn("It stopped while job 97 was running; 0 of 2 jobs are complete.", seen["97"])
+        self.assertIn("It stopped while job 98 was running; 1 of 2 jobs are complete.", seen["98"])
+
+    def test_after_the_last_job_the_marker_says_only_the_finishing_is_left(self):
+        manager, _ = self.run_new()
+        self.assertIn("All 2 jobs are complete, but the run stopped before it was finished", self.marker_text(manager))
+
+    def test_a_hard_kill_during_a_job_leaves_a_marker_that_names_the_job(self):
+        manager = self.manager(check=failing_for("98"))
+        # with nothing cleaning up, as after a SIGKILL
+        with mock.patch.object(J.DemuxJobManager, "_fail", return_value="killed"):
+            with self.assertRaises(J.JobFailed):
+                manager.run(O.RunMode.NEW)
+        text = self.marker_text(manager)
+        self.assertIn("It stopped while job 98 was running; 1 of 2 jobs are complete.", text)
+        self.assertIn("--resume", text)
+
+    def test_a_job_that_failed_in_the_usual_way_replaces_the_note_with_the_failure(self):
+        text = self.marker_text(self.failed_run("98"))
+        self.assertIn("Job 98 failed: the files are not right", text)
+        self.assertNotIn("It stopped", text)
+
+    def test_a_resumed_run_names_its_job_again(self):
+        self.failed_run("98")
+        seen = {}
+        manager = self.manager(check=lambda job, files, result: seen.update({job: self.marker_text(manager)}))
+        manager.run(O.RunMode.RESUME)
+        self.assertEqual(list(seen), ["98"])
+        self.assertIn("It stopped while job 98 was running; 1 of 2 jobs are complete.", seen["98"])
+
+    def test_finishing_the_run_removes_the_marker(self):
+        manager, _ = self.run_new()
+        self.finish(manager)
+        self.assertFalse(os.path.exists(manager.folder.marker))
 
 class CancellationTests(RunTestCase):
     def send_sigterm_once_both_aligners_are_running(self):

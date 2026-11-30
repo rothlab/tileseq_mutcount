@@ -509,6 +509,80 @@ class FinishTests(FolderTestCase):
         expected = sorted(TILE_97 + TILE_98 + LINKS + [O.LOGS_NAME, O.MANIFEST_NAME])
         self.assertEqual(self.names_in(folder), expected)
 
+class MarkerProgressTests(FolderTestCase):
+    def prepared(self):
+        folder = self.folder()
+        folder.prepare(O.RunMode.NEW)
+        return folder
+
+    @staticmethod
+    def marker(folder):
+        with open(folder.marker) as handle:
+            return handle.read()
+
+    def test_a_new_run_says_it_stopped_before_the_first_job_started(self):
+        self.assertIn("It stopped before the first job started.", self.marker(self.prepared()))
+
+    def test_a_running_job_is_named_with_the_number_of_jobs_that_are_complete(self):
+        folder = self.prepared()
+        folder.note_progress(running_job="97")
+        self.assertIn("It stopped while job 97 was running; 0 of 2 jobs are complete.", self.marker(folder))
+        self.finished_job(folder, "97")
+        folder.note_progress(running_job="98")
+        self.assertIn("It stopped while job 98 was running; 1 of 2 jobs are complete.", self.marker(folder))
+
+    def test_between_jobs_it_says_how_many_are_complete(self):
+        folder = self.prepared()
+        self.finished_job(folder, "97")
+        folder.note_progress()
+        self.assertIn("It stopped between jobs; 1 of 2 jobs are complete.", self.marker(folder))
+
+    def test_when_every_job_is_complete_it_says_only_the_finishing_is_left(self):
+        folder = self.prepared()
+        self.finished_job(folder, "97")
+        self.finished_job(folder, "98")
+        folder.note_progress()
+        self.assertIn("All 2 jobs are complete, but the run stopped before it was finished", self.marker(folder))
+
+    def test_a_job_that_is_named_is_reported_as_running_whatever_the_count_says(self):
+        folder = self.prepared()
+        self.finished_job(folder, "97")
+        self.finished_job(folder, "98")
+        folder.note_progress(running_job="98")
+        self.assertIn("It stopped while job 98 was running; 2 of 2 jobs are complete.", self.marker(folder))
+
+    def test_every_version_of_the_marker_can_be_read_while_the_run_is_still_going_on(self):
+        folder = self.prepared()
+        for running in ("97", None):
+            folder.note_progress(running_job=running)
+            self.assertIn("(If the run is still going on, this only says where it is now.)", self.marker(folder))
+
+    def test_every_version_of_the_marker_says_what_to_do_next(self):
+        folder = self.prepared()
+        for running in ("97", None):
+            folder.note_progress(running_job=running)
+            text = self.marker(folder)
+            for expected in ("This run did not finish.", "demux_logs/demux.log", ".tmp", "--resume", "--force"):
+                self.assertIn(expected, text)
+
+    def test_a_failure_replaces_the_progress_note(self):
+        folder = self.prepared()
+        folder.note_progress(running_job="98")
+        folder.mark_failed("98", "bowtie2 broke")
+        text = self.marker(folder)
+        self.assertIn("Job 98 failed: bowtie2 broke", text)
+        self.assertNotIn("It stopped", text)
+
+    def test_resuming_says_where_the_run_was(self):
+        folder = self.prepared()
+        self.finished_job(folder, "97")
+        self.folder().prepare(O.RunMode.RESUME)
+        self.assertIn("It stopped between jobs; 1 of 2 jobs are complete.", self.marker(self.folder()))
+
+    def test_rewriting_the_marker_leaves_no_temporary_file(self):
+        folder = self.prepared()
+        folder.note_progress(running_job="97")
+        self.assertEqual(self.names_in(folder), sorted([O.LOGS_NAME, O.MARKER_NAME]))
 
 class JobRecordTests(FolderTestCase):
     def prepared(self):

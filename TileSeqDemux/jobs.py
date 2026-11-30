@@ -464,6 +464,7 @@ class DemuxJobManager:
 
     def _run_and_commit(self, job):
         started = _timestamp()
+        self.folder.note_progress(running_job=job)
         files = self._job_files(job)
         fingerprint = self._fingerprint(job)
         self.log.info("job %s: started, reading %s and %s", job, *self.plan.raw_pairs[job])
@@ -473,6 +474,7 @@ class DemuxJobManager:
             self._integrity_check(job, files, result)
         self.folder.commit_job(job)
         self.folder.write_job_record(job, result.to_record(fingerprint, started, _timestamp()))
+        self.folder.note_progress()
         self.log.info("job %s: complete, %s pairs, %s assigned, %s unassigned, %.0f s", job,
                       f"{result.tally['pairs_in']:,}", f"{result.tally['assigned']:,}", f"{result.tally['unassigned']:,}",
                       result.wall_seconds)

@@ -332,6 +332,11 @@ class OutputFolder:
         os.makedirs(self.job_folder(job), exist_ok=True)
         self._write_text(self.job_record_path(job), json.dumps(record, indent=2, sort_keys=True) + "\n")
 
+    def note_progress(self, running_job=None):
+        """Say in INCOMPLETE_RUN.txt where the run is: the job that is running, or that none is. This is what is left to read
+        if the run is cut off, for example by a time limit, with nothing able to clean up."""
+        self._write_marker(running_job=running_job)
+
     def write_report(self, name, text):
         """Write a report at the top of the folder (the manifest). It is written whole and renamed into place."""
         self._write_text(self.path_of(name), text)
@@ -407,16 +412,29 @@ class OutputFolder:
         except (KeyError, TypeError, PlanError):
             return ()
 
-    def _write_marker(self, failed_job=None, reason=None):
+    def _write_marker(self, failed_job=None, reason=None, running_job=None):
         lines = ["This run did not finish.", ""]
         if reason is not None:
             lines += [f"Job {failed_job} failed: {reason}",
                       f"{len(self.completed_jobs())} of {len(self.plan.jobs)} jobs finished and are complete.", ""]
+        else:
+            lines += [self._progress_sentence(running_job),
+                      "(If the run is still going on, this only says where it is now.)", ""]
         lines += [f"See {LOGS_NAME}/demux.log for details.",
                   f"Files ending in {TMP_SUFFIX} are incomplete and not usable. Files without it are complete.",
                   f"To finish: {self.rerun_hint}.",
                   "To start over, run it again with --force."]
         self._write_text(self.marker, "\n".join(lines) + "\n")
+
+    def _progress_sentence(self, running_job):
+        done, total = len(self.completed_jobs()), len(self.plan.jobs)
+        running = f"It stopped while job {running_job} was running; {done} of {total} jobs are complete."
+        finishing = (f"All {total} jobs are complete, but the run stopped before it was finished "
+                     f"(the manifest and the links come last).")
+        between = f"It stopped between jobs; {done} of {total} jobs are complete."
+        cases = ((running_job is not None, running), (done == total, finishing),
+                 (done == 0, "It stopped before the first job started."))
+        return next((text for applies, text in cases if applies), between)
 
     @staticmethod
     def _write_text(path, text):
