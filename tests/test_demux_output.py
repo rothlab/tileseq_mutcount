@@ -510,6 +510,65 @@ class FinishTests(FolderTestCase):
         self.assertEqual(self.names_in(folder), expected)
 
 
+class JobRecordTests(FolderTestCase):
+    def prepared(self):
+        folder = self.folder()
+        folder.prepare(O.RunMode.NEW)
+        return folder
+
+    def test_a_written_record_is_read_back(self):
+        folder = self.prepared()
+        folder.write_job_record("97", {"job": "97", "pairs_in": 9, "tally": {"off_tile": 1}})
+        self.assertEqual(folder.read_job_record("97"), {"job": "97", "pairs_in": 9, "tally": {"off_tile": 1}})
+
+    def test_writing_the_record_is_what_makes_a_job_complete(self):
+        folder = self.prepared()
+        self.assertEqual(folder.completed_jobs(), set())
+        folder.write_job_record("97", {"job": "97"})
+        self.assertEqual(folder.completed_jobs(), {"97"})
+
+    def test_the_record_is_written_whole_with_no_temporary_file_left(self):
+        folder = self.prepared()
+        folder.write_job_record("97", {"job": "97"})
+        self.assertEqual(os.listdir(folder.job_folder("97")), [O.JOB_RECORD_NAME])
+
+    def test_a_record_that_is_written_again_replaces_the_old_one(self):
+        folder = self.prepared()
+        folder.write_job_record("97", {"pairs_in": 1})
+        folder.write_job_record("97", {"pairs_in": 2})
+        self.assertEqual(folder.read_job_record("97"), {"pairs_in": 2})
+
+    def test_a_job_with_no_record_reads_as_empty(self):
+        self.assertEqual(self.prepared().read_job_record("97"), {})
+
+    def test_the_jobs_folder_is_inside_the_logs(self):
+        folder = self.prepared()
+        self.assertEqual(folder.job_folder("97"), os.path.join(folder.logs, "jobs", "97"))
+
+    def test_recorded_jobs_include_jobs_that_are_no_longer_in_the_plan(self):
+        folder = self.prepared()
+        folder.write_job_record("97", {})
+        folder.write_job_record("55", {})                                       # a job of an earlier sheet
+        self.assertEqual(folder.recorded_jobs(), {"97", "55"})
+        self.assertEqual(folder.completed_jobs(), {"97"})
+
+    def test_a_job_folder_with_no_record_is_not_a_recorded_job(self):
+        folder = self.prepared()
+        os.makedirs(folder.job_folder("97"))
+        self.touch(os.path.join(folder.job_folder("97"), "bowtie2_R1.log"), "log")
+        self.assertEqual(folder.recorded_jobs(), set())
+
+    def test_without_any_jobs_folder_nothing_is_recorded(self):
+        self.assertEqual(self.folder().recorded_jobs(), set())
+
+    def test_force_deletes_the_job_records_with_the_logs(self):
+        folder = self.prepared()
+        folder.write_job_record("97", {})
+        folder.mark_failed("98", "x")
+        self.folder().prepare(O.RunMode.FORCE)
+        self.assertFalse(os.path.exists(folder.job_record_path("97")))
+
+
 class ReportTests(FolderTestCase):
     def test_a_report_is_written_whole_with_no_tmp_file_left_behind(self):
         folder = self.folder()

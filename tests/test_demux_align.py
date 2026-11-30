@@ -85,6 +85,12 @@ class StreamTests(unittest.TestCase):
         stream.take(b"read2")
         self.assertEqual(stream.records_read, 3)
 
+    def test_reads_are_counted_apart_from_lines(self):
+        stream = A.AlignmentStream([sam("read1", 10), sam("read1", 99, flag=256), sam("read3", 30)])
+        for name in (b"read1", b"read2", b"read3"):
+            stream.take(name)
+        self.assertEqual((stream.reads_aligned, stream.records_read), (2, 3))
+
     def test_an_empty_stream_has_nothing_for_anyone_and_nothing_left_over(self):
         stream = A.AlignmentStream([])
         self.assertIsNone(stream.take(b"read1"))
