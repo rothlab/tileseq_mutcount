@@ -35,6 +35,7 @@ BOWTIE2_FLAGS = ("--no-head", "--no-sq", "--no-unal", "--reorder", "--local", "-
 STRAND_FLAGS = {1: ("--norc",), 2: ("--nofw",)}   # as in tileseq_mut, unless it is told to use both strands
 SUMMARY_TOTAL = re.compile(r"(\d+) reads; of these:")
 SUMMARY_ALIGNED = re.compile(r"(\d+) \([\d.]+%\) aligned (?:exactly 1 time|>1 times)")
+VERSION_LINE = re.compile(r"([^\s/\\]+) version (\S+)")       # the program's name without its folder, and its version
 
 
 class AlignerError(Exception):
@@ -103,7 +104,10 @@ class AlignmentStream:
 
 
 def aligner_version(executable="bowtie2"):
-    """The first line of `bowtie2 --version`, such as "bowtie2-align-s version 2.5.1"."""
+    """Which bowtie2 this is, such as "bowtie2-align-s version 2.5.5". It comes from the first line of `bowtie2 --version`,
+    which begins with the folder the program is in. That says nothing about the version, and it would make the same bowtie2
+    look different when it is installed somewhere else, so it is left out. A line that is not in the usual form is returned
+    as it is."""
     try:
         completed = subprocess.run([executable, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    universal_newlines=True, timeout=60)
@@ -112,7 +116,9 @@ def aligner_version(executable="bowtie2"):
     lines = completed.stdout.splitlines()
     if completed.returncode or not lines:
         raise AlignerError(f"{executable} --version failed with exit code {completed.returncode}")
-    return lines[0].strip()
+    first_line = lines[0].strip()
+    found = VERSION_LINE.search(first_line)
+    return f"{found.group(1)} version {found.group(2)}" if found else first_line
 
 
 class ReferenceIndex:

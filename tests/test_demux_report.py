@@ -276,7 +276,7 @@ class ManifestTests(ReportTestCase):
     def test_the_header_says_how_the_run_was_made(self):
         header = "\n".join(self.finished_manifest()["header"])
         for expected in ("# tileseq_demux manifest", "# tool version: unknown", f"# git commit: {self.repository['commit']}",
-                         "# bowtie2: /standin/bowtie2-align-s version 2.5.1-standin", f"# parameter sheet: {self.sheet_path}",
+                         "# bowtie2: bowtie2-align-s version 2.5.1-standin", f"# parameter sheet: {self.sheet_path}",
                          f"# raw FASTQ folder: {self.raw}", "# minimum coverage: 0.9",
                          "# strands: R1 forward strand only, R2 reverse strand only (as tileseq_mut without -rc)",
                          "# ambiguous pairs: dropped, written to no tile"):

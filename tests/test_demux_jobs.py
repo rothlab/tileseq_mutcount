@@ -207,7 +207,7 @@ class NormalRunTests(RunTestCase):
     def test_the_run_record_says_which_bowtie2_and_which_settings(self):
         manager, _ = self.run_new()
         record = manager.folder._read_json(manager.folder.run_record)
-        self.assertEqual(record["bowtie2"], "/standin/bowtie2-align-s version 2.5.1-standin")
+        self.assertEqual(record["bowtie2"], "bowtie2-align-s version 2.5.1-standin")
         self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "both_strands": False})
 
     def test_a_progress_line_is_logged_at_the_check_interval(self):
@@ -560,6 +560,12 @@ class ResumeTests(RunTestCase):
         self.failed_run("98")
         with self.assertRaisesRegex(J.ResumeRefused, "ambiguous was .drop., now .both."):
             self.resume(settings=replace(self.settings, ambiguous="both"))
+
+    def test_the_same_bowtie2_installed_in_another_place_is_accepted(self):
+        self.failed_run("98")
+        self.standin.set_mode(version_text="/another/place/bin/bowtie2-align-s version 2.5.1-standin")
+        _, result = self.resume()
+        self.assertEqual([item.job for item in result.results], ["98"])
 
     def test_a_different_bowtie2_is_refused(self):
         self.failed_run("98")

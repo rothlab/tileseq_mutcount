@@ -33,8 +33,32 @@ class StandInTestCase(unittest.TestCase):
 
 
 class VersionTests(StandInTestCase):
-    def test_the_version_is_the_first_line(self):
-        self.assertEqual(A.aligner_version(self.standin.bowtie2), "/standin/bowtie2-align-s version 2.5.1-standin")
+    def test_the_version_is_the_first_line_without_the_folder_the_program_is_in(self):
+        self.assertEqual(A.aligner_version(self.standin.bowtie2), "bowtie2-align-s version 2.5.1-standin")
+
+    def test_a_folder_with_spaces_in_its_name_is_left_out_too(self):
+        self.standin.set_mode(version_text="/home/my user/envs/py37/bin/bowtie2-align-s version 2.5.5")
+        self.assertEqual(A.aligner_version(self.standin.bowtie2), "bowtie2-align-s version 2.5.5")
+
+    def test_the_same_bowtie2_installed_in_two_places_has_the_same_version(self):
+        self.standin.set_mode(version_text="/net/a/bin/bowtie2-align-s version 2.5.5")
+        first = A.aligner_version(self.standin.bowtie2)
+        self.standin.set_mode(version_text="/somewhere/else/bin/bowtie2-align-s version 2.5.5")
+        self.assertEqual(A.aligner_version(self.standin.bowtie2), first)
+
+    def test_another_version_in_the_same_place_is_still_another_version(self):
+        self.standin.set_mode(version_text="/net/a/bin/bowtie2-align-s version 2.5.5")
+        first = A.aligner_version(self.standin.bowtie2)
+        self.standin.set_mode(version_text="/net/a/bin/bowtie2-align-s version 2.5.6")
+        self.assertNotEqual(A.aligner_version(self.standin.bowtie2), first)
+
+    def test_a_line_that_has_no_folder_is_unchanged(self):
+        self.standin.set_mode(version_text="bowtie2-align-s version 2.5.5")
+        self.assertEqual(A.aligner_version(self.standin.bowtie2), "bowtie2-align-s version 2.5.5")
+
+    def test_a_line_that_is_not_in_the_usual_form_is_returned_as_it_is(self):
+        self.standin.set_mode(version_text="something nobody expected")
+        self.assertEqual(A.aligner_version(self.standin.bowtie2), "something nobody expected")
 
     def test_a_program_that_is_not_there_is_named(self):
         with self.assertRaisesRegex(A.AlignerError, "cannot run .*nope --version"):
