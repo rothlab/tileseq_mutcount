@@ -11,16 +11,23 @@ did not align have no record. A read has therefore aligned exactly when the next
 needs no read IDs held in memory. The caller checks at the end that the stream was used up (`leftover`) and that its
 count agrees with bowtie2's own summary.
 
+Each bowtie2 is started as the leader of its own process group. The bowtie2 command is a wrapper that starts the real
+aligner as another process, so stopping only the wrapper would leave the aligner running; stopping the group stops both.
+
 bowtie2 gets the flags tileseq_mut uses (alignment.py): local alignment with gap penalties 12,1, R1 on the forward strand
 only and R2 on the reverse strand only. --reorder keeps the output in input order and --no-unal leaves unaligned reads
 out, which is what lets the join work without holding read IDs.
 
-Standard library only; nothing here imports another module of the package.
+Standard library only, and the only module of the package that this imports is rules.py.
 """
 import os
 import re
+import signal
 import subprocess
-from typing import NamedTuple
+from dataclasses import dataclass
+from typing import NamedTuple, Optional
+
+from TileSeqDemux.rules import Rule, RuleSet
 
 REF_OPS = b"MDN=X"                                # CIGAR operations that use up template (reference) bases
 CIGAR = re.compile(rb"(\d+)([MIDNSHP=X])")
@@ -133,6 +140,46 @@ class ReferenceIndex:
         return self.prefix
 
 
+EXIT_MESSAGE = "bowtie2 for R{mate} exited with code {exit_code}; see {log_path}"
+
+
+@dataclass(frozen=True)
+class AlignerOutcome:
+    """What is known about one bowtie2 run once the pass is over."""
+    mate: int
+    log_path: str
+    leftover: Optional[bytes]            # the first SAM line that nobody asked for, if the stream was not used up
+    exit_code: int
+    reported_total: Optional[int]        # the reads and the aligned reads in bowtie2's own summary; None if it wrote none
+    reported_aligned: Optional[int]
+    pairs_seen: int                      # the reads the pass handled
+    reads_aligned: int                   # the reads the pass gave an alignment to
+
+    def details(self, context=None):
+        return {"mate": self.mate, "log_path": self.log_path, "leftover": (self.leftover or b"")[:80],
+                "exit_code": self.exit_code, "total": self.reported_total, "aligned": self.reported_aligned,
+                "pairs": self.pairs_seen, "joined": self.reads_aligned}
+
+
+# What can be wrong with a bowtie2 run, in the order it makes sense to look. Every rule blocks, because each later one
+# means nothing if an earlier one is broken: a stream that was not used up means the process was stopped, so its exit code
+# says nothing, and a run that failed has no summary worth comparing.
+ALIGNER_RULES = RuleSet(
+    details=("mate", "log_path", "leftover", "exit_code", "total", "aligned", "pairs", "joined"),
+    rules=[
+        Rule("not_used_up", "R{mate}: bowtie2 output is not in input order or its read names do not match the FASTQ "
+                            "(left over: {leftover!r})",
+             lambda outcome, context: outcome.leftover is not None),
+        Rule("bad_exit", EXIT_MESSAGE, lambda outcome, context: outcome.exit_code != 0),
+        Rule("no_summary", "R{mate}: no alignment summary in {log_path}",
+             lambda outcome, context: outcome.reported_total is None),
+        Rule("counts_differ", "R{mate}: bowtie2 reports {total} reads and {aligned} aligned, but the pass saw {pairs} reads "
+                              "and {joined} aligned; see {log_path}",
+             lambda outcome, context: (outcome.reported_total, outcome.reported_aligned)
+             != (outcome.pairs_seen, outcome.reads_aligned)),
+    ])
+
+
 class MateAligner:
     """One bowtie2 process, aligning the reads of one mate to the template. Use it as a context manager: leaving it
     stops the process if it is still running, so an error never leaves bowtie2 behind.
@@ -160,54 +207,68 @@ class MateAligner:
         """Launch bowtie2. It begins working at once."""
         self._log = open(self.log_path, "w")                 # stderr goes to a file, never into the SAM stream
         try:
-            self._process = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=self._log, bufsize=1 << 20)
+            self._process = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=self._log, bufsize=1 << 20,
+                                             start_new_session=True)
         except OSError as error:
             self._log.close()
             raise AlignerError(f"cannot run {self.command[0]}: {error.strerror or error}") from error
 
     def stream(self):
         """The AlignmentStream of bowtie2's output. Making it waits for bowtie2's first line, or for it to finish."""
+        self._require_started()
         return AlignmentStream(self._process.stdout)
 
     def raise_if_failed(self):
         """Raise at once if bowtie2 has already exited with an error, instead of finding out at the end of the pass."""
+        self._require_started()
         code = self._process.poll()
         if code not in (None, 0):
-            raise AlignerError(self._exit_message(code))
+            raise AlignerError(EXIT_MESSAGE.format(mate=self.mate, exit_code=code, log_path=self.log_path))
 
     def check(self, stream, pairs_seen):
         """Call when the pass is over. Returns the number of reads bowtie2 aligned, or raises AlignerError."""
-        if stream.leftover is not None:
-            self.close()
-            raise AlignerError(f"R{self.mate}: bowtie2 output is not in input order or its read names do not match "
-                               f"the FASTQ (left over: {stream.leftover[:80]!r})")
-        code = self._process.wait()
+        self._require_started()
+        leftover = stream.leftover
+        if leftover is not None:
+            self.close()                    # bowtie2 is blocked on a full pipe and would never finish by itself
+        exit_code = self._process.wait()
         self._log.close()
-        if code:
-            raise AlignerError(self._exit_message(code))
-        total, aligned = self._summary()
-        if total != pairs_seen or aligned != stream.reads_aligned:
-            raise AlignerError(f"R{self.mate}: bowtie2 reports {total} reads and {aligned} aligned, but the pass saw "
-                               f"{pairs_seen} reads and {stream.reads_aligned} aligned; see {self.log_path}")
+        total, aligned = self._read_summary()
+        outcome = AlignerOutcome(self.mate, self.log_path, leftover, exit_code, total, aligned, pairs_seen,
+                                 stream.reads_aligned)
+        problems = ALIGNER_RULES.check(outcome).problems
+        if problems:
+            raise AlignerError(problems[0])
         return aligned
 
     def close(self):
-        """Stop the process if it is still running, and release its pipe and its log."""
+        """Stop bowtie2 and everything it started if it is still running, and release its pipe and its log."""
         if self._process is not None:
             if self._process.poll() is None:
-                self._process.kill()
+                self._stop_process_group()
             self._process.wait()
             self._process.stdout.close()
         if self._log is not None:
             self._log.close()
 
-    def _exit_message(self, code):
-        return f"bowtie2 for R{self.mate} exited with code {code}; see {self.log_path}"
+    def _stop_process_group(self):
+        """The command is a wrapper that starts bowtie2-align-s as another process, so the whole group is stopped."""
+        try:
+            os.killpg(self._process.pid, signal.SIGKILL)       # it leads its own group, because of start_new_session
+        except ProcessLookupError:
+            # There is no such group: stop the process itself, so that waiting for it cannot hang. If it has finished,
+            # this does nothing.
+            self._process.kill()
 
-    def _summary(self):
+    def _require_started(self):
+        if self._process is None:
+            raise ValueError("start() must be called first")
+
+    def _read_summary(self):
+        """The reads and the aligned reads in bowtie2's summary in the log, or (None, None) if there is none."""
         with open(self.log_path) as handle:
             text = handle.read()
         total = SUMMARY_TOTAL.search(text)
         if total is None:
-            raise AlignerError(f"R{self.mate}: no alignment summary in {self.log_path}")
+            return None, None
         return int(total.group(1)), sum(int(count) for count in SUMMARY_ALIGNED.findall(text))
