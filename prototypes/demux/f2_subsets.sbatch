@@ -22,9 +22,10 @@ set -euo pipefail
 
 SHEET=$(readlink -f "${1:?usage: sbatch f2_subsets.sbatch SHEET FASTQ_DIR [WORKDIR]}")
 FASTQ=$(readlink -f "${2:?usage: sbatch f2_subsets.sbatch SHEET FASTQ_DIR [WORKDIR]}")
-WORK=${3:-$HOME/tsm_mutcount_test/f2_$(date +%Y%m%d_%H%M%S)}
+WORK=${3:-$HOME/tsm_mutcount_test/f2_$(date +%Y%m%d_%H%M%S)_${SLURM_JOB_ID:-0}}
 REPO=${REPO:-$HOME/tsm_mutcount_test/demux_check}
 PROTOTYPE=${PROTOTYPE:-$REPO/prototypes/demux/prototype_gene.py}
+EXTRA=${EXTRA:-}
 TOOLS=$REPO/prototypes/demux
 THREADS=$(( ${SLURM_CPUS_PER_TASK:-2} / 2 ))          # there are two bowtie2 processes for each job
 [ "$THREADS" -ge 1 ] || THREADS=1
@@ -33,6 +34,13 @@ for needed in "$SHEET" "$FASTQ" "$PROTOTYPE" "$TOOLS/dev_run.py" "$TOOLS/check_a
     [ -e "$needed" ] || { echo "cannot find $needed" >&2; exit 2; }
 done
 mkdir -p "$WORK"
+
+for tool in python bowtie2 bowtie2-build; do
+    if ! command -v "$tool" > /dev/null; then
+        echo "cannot find $tool on the PATH: run 'module load anaconda && conda activate py37' before sbatch" >&2
+        exit 2
+    fi
+done
 
 echo "== environment"
 python --version
@@ -46,13 +54,13 @@ git log -1 --oneline
 git status --short | head -5
 
 echo "== tileseq_demux: both index groups, one run ($THREADS threads for each bowtie2)"
-python "$TOOLS/dev_run.py" "$SHEET" "$FASTQ" -o "$WORK/demux" --threads "$THREADS" --min-cover 0.9 --checksums
+python "$TOOLS/dev_run.py" "$SHEET" "$FASTQ" -o "$WORK/demux" --threads "$THREADS" --min-cover 0.9 --checksums $EXTRA
 
 echo "== the prototype on the same files"
 python "$PROTOTYPE" --sheet "$SHEET" --fastq-dir "$FASTQ" --physical 97 --tile 1:97 --tile 12:193 \
-    --out "$WORK/prototype_97" --threads "$THREADS" --min-cover 0.9
+    --out "$WORK/prototype_97" --threads "$THREADS" --min-cover 0.9 $EXTRA
 python "$PROTOTYPE" --sheet "$SHEET" --fastq-dir "$FASTQ" --physical 102 --tile 6:102 --tile 7:198 \
-    --out "$WORK/prototype_102" --threads "$THREADS" --min-cover 0.9
+    --out "$WORK/prototype_102" --threads "$THREADS" --min-cover 0.9 $EXTRA
 
 echo "== the comparison"
 set +e
