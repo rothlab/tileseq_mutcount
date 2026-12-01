@@ -337,6 +337,15 @@ class ManifestTests(ReportTestCase):
     def test_there_are_no_checksums_unless_they_were_asked_for(self):
         self.assertNotIn("r1_sha256", self.finished_manifest()["samples"][0])
 
+    def test_checksums_are_the_same_when_the_same_input_is_run_again(self):
+        def checksums_of_a_run(clock):
+            with mock.patch("time.time", return_value=clock):                      # a different time for each run
+                self.complete_run(checksums=True)
+            return [row[-2:] for row in sections(self.manifest_text())["samples"][1:]]
+        first = checksums_of_a_run(1_000_000_000.0)
+        self.reset_output()
+        self.assertEqual(checksums_of_a_run(1_000_000_100.0), first)
+
     def test_checksums_are_the_sha256_of_each_file(self):
         rows = self.finished_manifest(checksums=True)["samples"]
         self.assertEqual(rows[0][-2:], ["r1_sha256", "r2_sha256"])

@@ -7,11 +7,14 @@ and memory does not grow with the number of reads.
 Run with:  python -m pytest tests/test_demux_fastq.py -v     (from the repository root)
 Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
+import gc
 import gzip
 import os
 import tempfile
 import tracemalloc
 import unittest
+import warnings
+from unittest import mock
 
 from TileSeqDemux import fastq as F
 
@@ -240,6 +243,48 @@ class WriterTests(FastqTestCase):
         outputs = F.TileOutputs(self.outputs_for("97"))
         with self.assertRaisesRegex(ValueError, "with block"):
             outputs.write("97", self.pair())
+
+    def test_the_same_pairs_give_the_same_bytes_whenever_they_are_written(self):
+        written = []
+        for attempt in (1, 2):
+            paths = {"a": (self.path(f"a{attempt}_R1.tmp"), self.path(f"a{attempt}_R2.tmp"))}
+            with mock.patch("time.time", return_value=1000.0 * attempt):          # the clock differs between the two writes
+                with F.TileOutputs(paths) as outputs:
+                    for pair in (self.pair(b"a"), self.pair(b"b")):
+                        outputs.write("a", pair)
+            with open(paths["a"][0], "rb") as r1_file, open(paths["a"][1], "rb") as r2_file:
+                written.append((r1_file.read(), r2_file.read()))
+        self.assertEqual(written[0], written[1])
+
+    def test_the_header_has_no_time_and_no_file_name(self):
+        paths = self.outputs_for("97")
+        with F.TileOutputs(paths) as outputs:
+            outputs.write("97", self.pair())
+        with open(paths["97"][0], "rb") as handle:
+            header = handle.read(10)
+        self.assertEqual((header[3], header[4:8]), (0, b"\x00\x00\x00\x00"))      # no flags, so no stored name; time 0
+
+    def test_every_file_is_closed_when_the_outputs_are_left(self):
+        paths = self.outputs_for("97")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            with F.TileOutputs(paths) as outputs:
+                outputs.write("97", self.pair())
+            gc.collect()
+        self.assertEqual([str(warning.message) for warning in caught if issubclass(warning.category, ResourceWarning)], [])
+
+    def test_the_compression_level_changes_the_size_and_not_what_is_inside(self):
+        pairs = [self.pair(b"read%d" % number, b"ACGTTGCA" * (number % 7 + 1)) for number in range(3000)]
+        sizes, contents = [], []
+        for level in (1, 9):
+            paths = {"a": (self.path(f"level{level}_R1.tmp"), self.path(f"level{level}_R2.tmp"))}
+            with F.TileOutputs(paths, compresslevel=level) as outputs:
+                for pair in pairs:
+                    outputs.write("a", pair)
+            sizes.append(os.path.getsize(paths["a"][0]))
+            contents.append(self.gunzip(paths["a"][0]))
+        self.assertEqual(contents[0], contents[1])
+        self.assertLess(sizes[1], sizes[0])
 
     def test_the_files_are_valid_gzip_even_if_the_job_failed(self):
         paths = self.outputs_for("97")

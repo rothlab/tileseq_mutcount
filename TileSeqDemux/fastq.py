@@ -132,7 +132,10 @@ class TileOutputs:
     chooses the paths, which output.py makes .tmp names, so this class does not know what a finished name is.
 
     Use it as a context manager: opening creates every file, leaving closes them all, also after an error, so a file is
-    always a valid gzip stream even if the job failed. `counts` says how many pairs each key has received."""
+    always a valid gzip stream even if the job failed. `counts` says how many pairs each key has received.
+
+    The files are written so that the same pairs always give the same bytes: the gzip header has no time and no file name,
+    which gzip.open would put there. That makes the checksums of two runs comparable."""
 
     def __init__(self, paths, compresslevel=6):
         self._paths = {key: tuple(pair) for key, pair in paths.items()}
@@ -144,8 +147,7 @@ class TileOutputs:
     def __enter__(self):
         try:
             for key, (r1_path, r2_path) in self._paths.items():
-                self._handles[key] = tuple(self._stack.enter_context(gzip.open(path, "wb", compresslevel=self._compresslevel))
-                                           for path in (r1_path, r2_path))
+                self._handles[key] = (self._open(r1_path), self._open(r2_path))
         except BaseException:
             self._stack.close()
             raise
@@ -153,6 +155,12 @@ class TileOutputs:
 
     def __exit__(self, *error):
         self._stack.close()
+
+    def _open(self, path):
+        """A gzip file whose bytes depend only on what is written to it: its header has a time of 0 and no file name."""
+        raw = self._stack.enter_context(open(path, "wb"))
+        return self._stack.enter_context(
+            gzip.GzipFile(filename="", mode="wb", compresslevel=self._compresslevel, fileobj=raw, mtime=0))
 
     def write(self, key, pair):
         """Write a pair's R1 record to the key's R1 file and its R2 record to the R2 file."""
