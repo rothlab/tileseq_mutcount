@@ -124,7 +124,8 @@ class FastqFolderChecker:
     def check(self, sheet, folder):
         """Return a list of problems, empty when the folder is fine."""
         if not os.path.isdir(folder):
-            return ["FASTQ folder %s does not exist" % folder]
+            what = "is not a folder" if os.path.exists(folder) else "does not exist"
+            return ["FASTQ folder %s %s" % (folder, what)]
         files = naming.group_by_sample_id(sorted(os.listdir(folder)))
         problems = []
         for shared, mate in itertools.product(sheet.shared_ids, (1, 2)):

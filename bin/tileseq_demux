@@ -4,7 +4,7 @@
 # All of the work is in TileSeqDemux/cli.py; this file only calls it.
 import sys
 
-from TileSeqDemux.cli import DemuxLauncher
+from TileSeqDemux.cli import main
 
 if __name__ == "__main__":
-    sys.exit(DemuxLauncher().main(sys.argv[1:]))
+    sys.exit(main())

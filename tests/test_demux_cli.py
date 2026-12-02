@@ -216,6 +216,16 @@ class RefusalTests(CliTestCase):
         self.assertIn("is not a folder", err.getvalue())
         self.assertNotIn("does not exist", err.getvalue())
 
+    def test_a_file_where_the_fastq_folder_should_be_exits_1_and_says_it_is_not_a_folder(self):
+        argv = self.command()
+        argv[argv.index("-f") + 1] = self.sheet_path
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = C.DemuxLauncher(tool_checker=good_tool_checker()).main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("is not a folder", err.getvalue())
+        self.assertNotIn("does not exist", err.getvalue())
+
     def test_an_unfinished_folder_is_refused_without_a_flag_and_the_message_names_the_flags(self):
         self.interrupted_run()
         code, _, err = self.run_command()
@@ -546,6 +556,75 @@ class UsageTests(unittest.TestCase):
         _, out, _ = self.call(["--help"])
         for gone in ("--min-identity", "--min-aligned-frac"):
             self.assertNotIn(gone, out)
+
+    def test_a_mistyped_option_is_named_with_the_one_it_looks_like(self):
+        code, _, err = self.call(["-p", "sheet.csv", "-f", "raw", "--outptu", "demux"])
+        self.assertEqual(code, 2)
+        self.assertIn("the following arguments are required: -o/--output", err)
+        self.assertIn("Not recognized: --outptu (did you mean --output?).", err)
+        self.assertNotIn("No option in front of", err)             # demux is the value of --outptu, not a word on its own
+
+    def test_an_abbreviation_is_named_with_the_full_option(self):
+        _, _, err = self.call(["-p", "sheet.csv", "-f", "raw", "--out", "demux"])
+        self.assertIn("Not recognized: --out (did you mean --output?).", err)
+
+    def test_an_option_that_is_like_none_of_ours_is_named_without_a_guess(self):
+        code, _, err = self.call(self.FULL + ["--zzzzzz"])
+        self.assertEqual(code, 2)
+        self.assertIn("Not recognized: --zzzzzz.", err)
+        self.assertNotIn("did you mean", err)
+
+    def test_the_note_takes_the_place_of_argparses_unrecognized_arguments(self):
+        _, _, err = self.call(self.FULL + ["--thread", "4"])
+        self.assertIn("Not recognized: --thread (did you mean --threads?).", err)
+        self.assertNotIn("unrecognized arguments", err)
+        self.assertNotIn("No option in front of", err)
+
+    def test_words_with_no_option_in_front_are_named_and_the_options_are_explained(self):
+        _, _, err = self.call(["sheet.csv", "raw", "-o", "demux"])
+        self.assertIn("the following arguments are required: -p/--param, -f/--fastq", err)
+        self.assertIn("No option in front of: sheet.csv, raw (the sheet goes after -p", err)
+
+    def test_a_word_after_all_the_options_is_named(self):
+        _, _, err = self.call(self.FULL + ["extra"])
+        self.assertIn("No option in front of: extra", err)
+
+    def test_several_mistakes_are_all_named(self):
+        _, _, err = self.call(["sheet.csv", "--outptu", "demux", "--thread", "2"])
+        self.assertIn("Not recognized: --outptu (did you mean --output?), --thread (did you mean --threads?).", err)
+        self.assertIn("No option in front of: sheet.csv", err)
+
+    def test_the_values_of_options_are_not_taken_for_words_with_no_option(self):
+        _, _, err = self.call(["-p", "sheet.csv", "-f", "raw"])
+        self.assertIn("the following arguments are required: -o/--output", err)
+        self.assertNotIn("Not recognized", err)
+        self.assertNotIn("No option in front of", err)
+
+    def test_an_option_without_its_value_does_not_blame_the_option_after_it(self):
+        _, _, err = self.call(["-p", "-f", "raw", "-o", "demux"])
+        self.assertIn("argument -p/--param: expected one argument", err)
+        self.assertNotIn("No option in front of", err)
+        self.assertNotIn("Not recognized", err)
+
+    def test_a_negative_number_is_a_value_and_not_an_unknown_option(self):
+        _, _, err = self.call(["-p", "a.csv", "-f", "raw", "--min-cover", "-0.5"])
+        self.assertIn("the following arguments are required: -o/--output", err)
+        self.assertNotIn("Not recognized", err)
+
+    def test_values_written_with_an_equals_sign_or_attached_are_understood(self):
+        _, _, err = self.call(["--param=a.csv", "-fraw"])
+        self.assertIn("the following arguments are required: -o/--output", err)
+        self.assertNotIn("Not recognized", err)
+        self.assertNotIn("No option in front of", err)
+
+    def test_a_mistyped_option_with_an_equals_sign_is_named_without_its_value(self):
+        _, _, err = self.call(["-p", "a.csv", "-f", "raw", "--outptu=demux"])
+        self.assertIn("Not recognized: --outptu (did you mean --output?).", err)
+
+    def test_an_error_gets_no_note_when_every_word_is_placed(self):
+        _, _, err = self.call(self.FULL + ["--threads", "two"])
+        self.assertIn("invalid int value", err)
+        self.assertNotIn("Not recognized", err)
 
     def test_a_mistyped_option_is_named_with_the_one_it_looks_like(self):
         code, _, err = self.call(["-p", "sheet.csv", "-f", "raw", "--outptu", "demux"])

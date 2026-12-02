@@ -5,16 +5,8 @@
 
 from setuptools import setup, find_packages
 import pathlib
-import re
 
 here = pathlib.Path(__file__).parent.resolve()
-
-
-def read_version():
-    """The version of the distribution, as written in TileSeqDemux/__init__.py. It is read as text, because the package may
-    not be installed yet when this file runs."""
-    text = (here / "TileSeqDemux" / "__init__.py").read_text()
-    return re.search(r'^__version__ = "([^"]+)"', text, flags=re.M).group(1)
 
 
 with open("README.md", "r") as fh:
@@ -35,7 +27,7 @@ with open("README.md", "r") as fh:
 
 setup(
     name="TileSeqMut",
-    version=read_version(),
+    version="0.7.0",
     author="ROUJIA LI",
     author_email="roujia.li@mail.utoronto.ca",
     description="Analysis scriptsTileSeqMut for TileSeq sequencing data",

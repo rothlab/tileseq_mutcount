@@ -205,6 +205,12 @@ class FolderTests(unittest.TestCase):
     def test_missing_folder(self):
         self.assertIn("does not exist", self.checker.check(self.sheet, os.path.join(self.dir.name, "nope"))[0])
 
+    def test_a_file_where_the_folder_should_be_is_called_not_a_folder(self):
+        self.touch("sheet.csv")
+        problem = self.checker.check(self.sheet, os.path.join(self.dir.name, "sheet.csv"))[0]
+        self.assertIn("is not a folder", problem)
+        self.assertNotIn("does not exist", problem)
+
 class OutputFolderCheckerTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

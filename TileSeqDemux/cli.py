@@ -293,3 +293,9 @@ class _ConsoleLog:
     def __exit__(self, *error):
         self.logger.removeHandler(self.handler)
         self.logger.setLevel(self.previous_level)
+
+
+def main():
+    """Run the command line that was typed and return the exit code. bin/tileseq_demux and python -m TileSeqDemux
+    both start here."""
+    return DemuxLauncher().main(sys.argv[1:])
