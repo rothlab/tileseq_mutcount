@@ -1,0 +1,8 @@
+# Sample 102 (tiles 6 and 7), the whole file, whole-gene method, minimum coverage 0.9. From the 1.2 runs of prototype_gene.py.
+# 9,170,493 pairs in.
+assigned:6	4812411
+assigned:7	4156003
+off_tile	154776
+r1_unmapped	23829
+r2_unmapped	18903
+both_unmapped	4571
