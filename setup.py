@@ -5,15 +5,24 @@
 
 from setuptools import setup, find_packages
 import pathlib
+import re
 
 here = pathlib.Path(__file__).parent.resolve()
+
+
+def read_version():
+    """The version of the distribution, as written in TileSeqDemux/__init__.py. It is read as text, because the package may
+    not be installed yet when this file runs."""
+    text = (here / "TileSeqDemux" / "__init__.py").read_text()
+    return re.search(r'^__version__ = "([^"]+)"', text, flags=re.M).group(1)
+
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
 
 ########################################
 # set up file for packaging the project
-# 1. change the version of the project (pypi doesn't allow the same version number)
+# 1. change the version of the project in TileSeqDemux/__init__.py (pypi doesn't allow the same version number)
 # 2. To build from source (also in tmp_update.sh)
 #    * Run `python setup.py bdist_wheel`
 #    * Run `python -m pip install dist/TileSeqMut-0.***.tar.gz`
@@ -26,7 +35,7 @@ with open("README.md", "r") as fh:
 
 setup(
     name="TileSeqMut",
-    version="0.6.945",
+    version=read_version(),
     author="ROUJIA LI",
     author_email="roujia.li@mail.utoronto.ca",
     description="Analysis scriptsTileSeqMut for TileSeq sequencing data",
@@ -34,7 +43,7 @@ setup(
     long_description_content_type="text/markdown",
     url="https://github.com/rothlab/tileseq_mutcount",
     package_data={'TileSeqMut': ['data/*.fasta', "*.R", "*.r"]},
-    scripts=['bin/tileseq_mut', 'bin/mergeRuns', 'bin/posterior_QC', 'bin/random_ds', 'bin/makePRC'],
+    scripts=['bin/tileseq_mut', 'bin/tileseq_demux', 'bin/mergeRuns', 'bin/posterior_QC', 'bin/random_ds', 'bin/makePRC'],
 	# For a list of valid classifiers, see https://pypi.org/classifiers/
 	classifiers=[  # Optional
 		# How mature is this project? Common values are
