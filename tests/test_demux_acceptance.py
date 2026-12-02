@@ -15,7 +15,7 @@ import unittest
 from TileSeqDemux import output as O
 from TileSeqDemux.sheet import SheetReader
 from prototype_tools import TOOLS, load_tool
-from test_demux_dev_run import DevRunTestCase
+from test_demux_cli import CliTestCase
 from test_demux_sheet import make_sheet
 
 CHECK = load_tool("check_acceptance")
@@ -26,7 +26,7 @@ EXPECTED_97 = "assigned:1\t3\nassigned:12\t2\noff_tile\t1\nr1_unmapped\t1\nr2_un
 EXPECTED_98 = "assigned:2\t2\nassigned:11\t2\n"
 
 
-class CheckerTestCase(DevRunTestCase):
+class CheckerTestCase(CliTestCase):
     def setUp(self):
         super().setUp()
         self.run_command()

@@ -10,17 +10,13 @@ independent: each one is a small object that can be replaced by a fake in a test
 what they report. The FASTQ folder is checked only when the sheet is valid, because it needs the sheet to know which
 samples to look for.
 
-Users never call this module. The command at the bottom is a developer check, for trying the validator on a real
-sheet and folder before the command line exists (ticket 1.5, where `tileseq_demux --plan` replaces it):
-
-    python -m TileSeqDemux.validation SHEET.csv FASTQ_DIR [--min-cover 0.9]
+Users never call this module: `tileseq_demux` (cli.py) does. To see what a run would do without running it, use
+`tileseq_demux --dry-run`.
 """
-import argparse
 import itertools
 import os
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from typing import Optional
 
@@ -237,25 +233,4 @@ class DemuxInputsValidator:
         if self._output_dir is None:
             return []
         return self._output.check(self._fastq_dir, self._output_dir)
-
-
-def main(argv=None, tool_checker=None):
-    parser = argparse.ArgumentParser(description="Developer check: validate a sheet and FASTQ folder and print the plan.")
-    parser.add_argument("sheet")
-    parser.add_argument("fastq_dir")
-    parser.add_argument("-o", "--output", help="the folder tileseq_demux would write to; it is checked, not created")
-    parser.add_argument("--min-cover", type=float, help="override the sheet's Minimum coverage in the printed plan")
-    args = parser.parse_args(argv)
-    try:
-        sheet = DemuxInputsValidator(args.sheet, args.fastq_dir, args.output, tool_checker=tool_checker).validate()
-    except InputValidationError as err:
-        print(err, file=sys.stderr)
-        return 1
-    for warning in sheet.warnings:
-        print("warning:", warning)
-    print("\n".join(sheet.describe(args.min_cover)))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    
