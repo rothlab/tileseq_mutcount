@@ -216,16 +216,6 @@ class RefusalTests(CliTestCase):
         self.assertIn("is not a folder", err.getvalue())
         self.assertNotIn("does not exist", err.getvalue())
 
-    def test_a_file_where_the_fastq_folder_should_be_exits_1_and_says_it_is_not_a_folder(self):
-        argv = self.command()
-        argv[argv.index("-f") + 1] = self.sheet_path
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = C.DemuxLauncher(tool_checker=good_tool_checker()).main(argv)
-        self.assertEqual(code, 1)
-        self.assertIn("is not a folder", err.getvalue())
-        self.assertNotIn("does not exist", err.getvalue())
-
     def test_an_unfinished_folder_is_refused_without_a_flag_and_the_message_names_the_flags(self):
         self.interrupted_run()
         code, _, err = self.run_command()
