@@ -7,6 +7,7 @@ with the exact command to run next. They use a stand-in for bowtie2 (standin_ali
 Run with:  python -m pytest tests/test_demux_cli.py -v     (from the repository root)
 Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
+import argparse
 import contextlib
 import io
 import logging
@@ -496,6 +497,50 @@ class RecordedTests(CliTestCase):
         self.assertEqual(code, 1)
         self.assertIn(f'tool_version was "{__version__}", now "9.9.9"', err)
 
+class AttachedValueTests(CliTestCase):
+    """A value written against its option, -fraw, is the same as -f raw on every Python version."""
+
+    def attached(self):
+        return [f"-p{self.sheet_path}", f"-f{self.raw}", f"-o{self.out}", "--bowtie2", self.standin.bowtie2,
+                "--bowtie2-build", self.standin.build, "--log-level", "ERROR"]
+
+    @staticmethod
+    def run_words(argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = C.DemuxLauncher(tool_checker=good_tool_checker()).main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_run_with_the_values_attached_works_like_one_with_spaces(self):
+        code, out, err = self.run_words(self.attached())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("run complete: 2 job(s) run now, 0 already complete", out)
+
+    @unittest.skipUnless(hasattr(argparse.ArgumentParser, "_get_option_tuples"), "this argparse has no _get_option_tuples")
+    def test_the_values_are_understood_where_argparse_cannot_read_them(self):
+        """Python 3.7, which the cluster runs, does not read -fraw when allow_abbrev is False; this imitates that."""
+        with mock.patch.object(argparse.ArgumentParser, "_get_option_tuples", return_value=[]):
+            code, out, err = self.run_words(self.attached())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("run complete: 2 job(s) run now, 0 already complete", out)
+
+    def test_the_next_command_keeps_the_words_as_they_were_typed(self):
+        argv = self.attached()
+        missing = os.path.join(self.root, "no_such_folder")
+        argv[1] = f"-f{missing}"
+        code, _, err = self.run_words(argv)
+        self.assertEqual(code, 1)
+        self.assertIn(f"-f{missing} ", err.rstrip().splitlines()[-1])
+        self.assertNotIn(f"-f {missing}", err)
+
+    def test_each_attached_value_is_written_as_two_words(self):
+        parser = C.DemuxLauncher().build_parser()
+        self.assertEqual(parser.expand_attached_values(["-psheet.csv", "-fraw", "-oout", "--rc"]),
+                         ["-p", "sheet.csv", "-f", "raw", "-o", "out", "--rc"])
+
+    def test_other_words_are_left_alone(self):
+        words = ["--output=demux", "-o=demux", "--min-cover", "-0.5", "-v", "-vx", "-zzz", "plain", "--threads", "4", "-p"]
+        self.assertEqual(C.DemuxLauncher().build_parser().expand_attached_values(words), words)
 
 class UsageTests(unittest.TestCase):
     FULL = ["-p", "sheet.csv", "-f", "raw", "-o", "out"]

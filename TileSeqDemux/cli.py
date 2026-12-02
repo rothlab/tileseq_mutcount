@@ -102,6 +102,20 @@ class _Parser(argparse.ArgumentParser):
                 message = f"{message}. {self.unplaced_note}"
         super().error(message)
 
+    def expand_attached_values(self, argv):
+        """`argv` with every attached value, such as -fraw, written as two words, -f raw. argparse before Python 3.8 does
+        not read the attached form when allow_abbrev is False, so the command line is made the same for every version.
+        A value joined with = (--output=demux, -o=demux) is understood by every version and is left as it is."""
+        known = self._option_string_actions
+        expanded = []
+        for word in argv:
+            attached = len(word) > 2 and "=" not in word and word[:2] in known
+            if attached and known[word[:2]].nargs != 0:             # a flag without a value, such as -v, is not split
+                expanded += [word[:2], word[2:]]
+            else:
+                expanded.append(word)
+        return expanded
+
     def describe_unplaced(self, argv):
         """A note about the words of `argv` that no option of this parser claims, or an empty string."""
         unknown, stray = self._unplaced_words(argv)
@@ -134,8 +148,6 @@ class _Parser(argparse.ArgumentParser):
         name, equals, _ = word.partition("=")
         if name in known:
             return known[name], bool(equals)
-        if len(word) > 2 and not word.startswith("--") and word[:2] in known:       # -psheet.csv
-            return known[word[:2]], True
         return None, False
 
     @staticmethod
@@ -194,8 +206,9 @@ class DemuxLauncher:
         """The parsed arguments of `argv`. A mistake ends the command with exit code 2 and a message that names what was not
         recognized."""
         parser = self.build_parser()
-        parser.unplaced_note = parser.describe_unplaced(argv)
-        return parser.parse_args(argv)
+        words = parser.expand_attached_values(argv)
+        parser.unplaced_note = parser.describe_unplaced(words)
+        return parser.parse_args(words)
 
     # -- the exit code and what to say after a failure -------------------------------------------------------------------
     @staticmethod
