@@ -14,7 +14,7 @@ with open("README.md", "r") as fh:
 
 ########################################
 # set up file for packaging the project
-# 1. change the version of the project in TileSeqDemux/__init__.py (pypi doesn't allow the same version number)
+# 1. change the version of the project (pypi doesn't allow the same version number)
 # 2. To build from source (also in tmp_update.sh)
 #    * Run `python setup.py bdist_wheel`
 #    * Run `python -m pip install dist/TileSeqMut-0.***.tar.gz`
