@@ -31,7 +31,7 @@ EXTRA=${EXTRA:-}
 THREADS=$(( ${SLURM_CPUS_PER_TASK:-4} / 2 ))          # there are two bowtie2 processes for each job
 [ "$THREADS" -ge 1 ] || THREADS=1
 
-for needed in "$SHEET" "$FASTQ" "$TOOLS/dev_run.py" "$TOOLS/check_acceptance.py" \
+for needed in "$SHEET" "$FASTQ" "$REPO/TileSeqDemux/__main__.py" "$TOOLS/check_acceptance.py" \
               "$TOOLS/expected/plate2_97_full.tsv" "$TOOLS/expected/plate2_102_full.tsv"; do
     [ -e "$needed" ] || { echo "cannot find $needed" >&2; exit 2; }
 done
@@ -48,6 +48,7 @@ echo "== environment"
 python --version
 command -v python bowtie2 bowtie2-build
 bowtie2 --version | head -1
+PYTHONPATH="$REPO" python -m TileSeqDemux --version
 
 echo "== code under test"
 cd "$REPO"
@@ -62,7 +63,7 @@ ls -l "$FASTQ"/97_S97_R?_001.fastq.gz "$FASTQ"/102_S102_R?_001.fastq.gz | awk '{
 
 echo "== tileseq_demux: both index groups, one run ($THREADS threads for each bowtie2)"
 STARTED=$(date +%s)
-python "$TOOLS/dev_run.py" "$SHEET" "$FASTQ" -o "$WORK/demux" --threads "$THREADS" --min-cover 0.9 $EXTRA
+PYTHONPATH="$REPO" python -m TileSeqDemux -p "$SHEET" -f "$FASTQ" -o "$WORK/demux" --threads "$THREADS" --min-cover 0.9 $EXTRA
 echo "the run took $(( $(date +%s) - STARTED )) s"
 
 echo "== the comparison with the 1.2 counts"

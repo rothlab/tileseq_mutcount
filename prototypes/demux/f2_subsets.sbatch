@@ -30,7 +30,7 @@ TOOLS=$REPO/prototypes/demux
 THREADS=$(( ${SLURM_CPUS_PER_TASK:-2} / 2 ))          # there are two bowtie2 processes for each job
 [ "$THREADS" -ge 1 ] || THREADS=1
 
-for needed in "$SHEET" "$FASTQ" "$PROTOTYPE" "$TOOLS/dev_run.py" "$TOOLS/check_acceptance.py"; do
+for needed in "$SHEET" "$FASTQ" "$PROTOTYPE" "$REPO/TileSeqDemux/__main__.py" "$TOOLS/check_acceptance.py"; do
     [ -e "$needed" ] || { echo "cannot find $needed" >&2; exit 2; }
 done
 mkdir -p "$WORK"
@@ -46,6 +46,7 @@ echo "== environment"
 python --version
 command -v python bowtie2 bowtie2-build
 bowtie2 --version | head -1
+PYTHONPATH="$REPO" python -m TileSeqDemux --version
 
 echo "== code under test"
 cd "$REPO"
@@ -54,7 +55,8 @@ git log -1 --oneline
 git status --short | head -5
 
 echo "== tileseq_demux: both index groups, one run ($THREADS threads for each bowtie2)"
-python "$TOOLS/dev_run.py" "$SHEET" "$FASTQ" -o "$WORK/demux" --threads "$THREADS" --min-cover 0.9 --checksums $EXTRA
+PYTHONPATH="$REPO" python -m TileSeqDemux -p "$SHEET" -f "$FASTQ" -o "$WORK/demux" \
+    --threads "$THREADS" --min-cover 0.9 --checksums $EXTRA
 
 echo "== the prototype on the same files"
 python "$PROTOTYPE" --sheet "$SHEET" --fastq-dir "$FASTQ" --physical 97 --tile 1:97 --tile 12:193 \
