@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+
+# tileseq_demux: split FASTQ pairs in which two tiles share one sequencing index, before tileseq_mut runs.
+# All of the work is in TileSeqDemux/cli.py; this file only calls it.
+import sys
+
+from TileSeqDemux.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

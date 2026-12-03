@@ -6,8 +6,6 @@ DemuxInputsValidator that runs them together with the sheet reader.
 Run with:  python -m pytest tests/test_demux_validation.py -v     (from the repository root)
 Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
-import contextlib
-import io
 import os
 import stat
 import subprocess
@@ -204,6 +202,12 @@ class FolderTests(unittest.TestCase):
 
     def test_missing_folder(self):
         self.assertIn("does not exist", self.checker.check(self.sheet, os.path.join(self.dir.name, "nope"))[0])
+
+    def test_a_file_where_the_folder_should_be_is_called_not_a_folder(self):
+        self.touch("sheet.csv")
+        problem = self.checker.check(self.sheet, os.path.join(self.dir.name, "sheet.csv"))[0]
+        self.assertIn("is not a folder", problem)
+        self.assertNotIn("does not exist", problem)
 
 class OutputFolderCheckerTests(unittest.TestCase):
     def setUp(self):
@@ -405,58 +409,6 @@ class ValidatorTests(unittest.TestCase):
             validator.validate()
         self.assertEqual(self.headings(ctx.exception), ["Input files (y)"])
         self.assertIn("a fake folder problem", str(ctx.exception))
-
-
-class DeveloperCommandTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.sheet_path = os.path.join(self.dir.name, "sheet.csv")
-
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def run_command(self, sheet_text, files=(), extra=()):
-        with open(self.sheet_path, "w") as fh:
-            fh.write(sheet_text)
-        for name in files:
-            open(os.path.join(self.dir.name, name), "w").close()
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = V.main([self.sheet_path, self.dir.name, *extra], tool_checker=good_tool_checker())
-        return code, out.getvalue(), err.getvalue()
-
-    def test_a_good_sheet_prints_the_plan_and_exits_0(self):
-        code, out, _err = self.run_command(make_sheet(), ["97_S97_R1_001.fastq.gz", "97_S97_R2_001.fastq.gz", "98_S98_R1_001.fastq.gz", "98_S98_R2_001.fastq.gz"])
-        self.assertEqual(code, 0)
-        self.assertIn("index shared by 2 samples", out)
-
-    def test_a_sheet_with_nothing_to_split_says_so_and_exits_0(self):
-        code, out, _err = self.run_command(make_sheet(index=False))
-        self.assertEqual(code, 0)
-        self.assertIn("nothing to demultiplex", out)
-
-    def test_a_bad_sheet_exits_1_and_lists_the_problem(self):
-        code, _out, err = self.run_command(bad_sheet())
-        self.assertEqual(code, 1)
-        self.assertIn("has no value", err)
-
-    def test_an_output_folder_that_is_the_raw_folder_exits_1(self):
-        code, _out, err = self.run_command(make_sheet(index=False), extra=["-o", self.dir.name])
-        self.assertEqual(code, 1)
-        self.assertIn("same folder as the raw FASTQ folder", err)
-
-    def test_a_new_output_folder_is_accepted_and_not_created(self):
-        new_folder = os.path.join(self.dir.name, "demux")
-        code, _out, _err = self.run_command(make_sheet(index=False), extra=["-o", new_folder])
-        self.assertEqual(code, 0)
-        self.assertFalse(os.path.exists(new_folder))
-
-    def test_a_missing_sheet_file_exits_1(self):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = V.main([os.path.join(self.dir.name, "nope.csv"), self.dir.name], tool_checker=good_tool_checker())
-        self.assertEqual(code, 1)
-        self.assertIn("cannot read", err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

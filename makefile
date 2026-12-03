@@ -8,5 +8,6 @@ install: wheel
 	pip install --user dist/TileSeqMut-*.whl
 
 upload: wheel
+	twine check dist/TileSeqMut-*.whl
 	twine upload -u __token__ -p $$(cat $(TOKEN)) dist/TileSeqMut-*.whl
 
