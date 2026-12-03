@@ -38,7 +38,8 @@ GENE_LENGTH = 1400
 READ_LENGTH = 150
 BASES = "ACGT"
 JOBS = [("97", ("1", "12"), "5"), ("98", ("2", "11"), "8")]       # the shared sample, its two tiles, a tile of no job
-GENE = "".join(random.Random(SEED).choice(BASES) for _ in range(GENE_LENGTH))
+GENE_RNG = random.Random(SEED)          # made once: a new Random(SEED) for every base would give the same base each time
+GENE = "".join(GENE_RNG.choice(BASES) for _ in range(GENE_LENGTH))
 SHEET_TEXT = make_sheet(sequence=GENE)
 SHEET = SheetReader().parse(SHEET_TEXT)
 TILE_SAMPLE = {sample.tile: sample_id for sample_id, sample in SHEET.samples.items()}      # tile number -> sample ID
@@ -204,15 +205,24 @@ class PlanTests(unittest.TestCase):
                                                  (K.OFF_TILE, K.OUTSIDE_TILES): 1, (K.R1_UNMAPPED, ""): 1,
                                                  (K.R2_UNMAPPED, ""): 1, (K.BOTH_UNMAPPED, ""): 1}))
 
-    def test_each_mate_lies_on_the_gene_where_the_plan_says(self):
+    def test_the_gene_has_no_stretch_that_occurs_twice(self):
+        """Otherwise a read could align in two places, and a plan that says where it lies would mean nothing."""
+        stretches = [GENE[start:start + 20] for start in range(len(GENE) - 19)]
+        self.assertEqual(len(set(stretches)), len(stretches))
+        self.assertTrue(set(stretches).isdisjoint(reverse_complement(stretch) for stretch in stretches))
+        self.assertGreater(min(Counter(GENE).values()), GENE_LENGTH // 8)         # all four bases, none rare
+
+    def test_each_mate_lies_on_the_gene_where_the_plan_says_and_nowhere_else(self):
         for pair in PLAN:
             with self.subTest(pair.name):
                 for read, start, strand in ((pair.r1, pair.r1_at, 1), (pair.r2, pair.r2_at, -1)):
                     if start is None:
                         continue
                     on_gene = read if strand == 1 else reverse_complement(read)
-                    differences = sum(a != b for a, b in zip(on_gene, GENE[start:start + len(read)]))
-                    self.assertLessEqual(differences, 1)                    # none, or the one changed base
+                    probe = on_gene[:40]                                   # before the changed base, which is at 60 or later
+                    found = [at for at in range(len(GENE) - len(probe) + 1) if GENE.startswith(probe, at)]
+                    self.assertEqual(found, [start])
+                    self.assertLessEqual(sum(a != b for a, b in zip(on_gene, GENE[start:start + len(read)])), 1)                  # none, or the one changed base
 
     def test_a_mate_that_must_not_align_shares_no_short_stretch_with_the_gene(self):
         unmapped = [(pair, read) for pair in PLAN for read, start in ((pair.r1, pair.r1_at), (pair.r2, pair.r2_at))
