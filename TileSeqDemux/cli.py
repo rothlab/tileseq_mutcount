@@ -22,7 +22,7 @@ from TileSeqDemux.align import AlignerError
 from TileSeqDemux.classify import POLICIES
 from TileSeqDemux.jobs import LOGGER_NAME, DemuxJobManager, JobFailed, RunCancelled, RunSettings, SettingsError
 from TileSeqDemux.output import AlreadyComplete, OutputFolder, OutputFolderError, OutputPlan, PlanError, RunMode
-from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher
+from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher, repository_state
 from TileSeqDemux.validation import DemuxInputsValidator, InputValidationError
 
 PROGRAM = "tileseq_demux"
@@ -265,7 +265,8 @@ class DemuxLauncher:
         checker = None if args.skip_verify else IntegrityChecker(folder.path)
         manager = DemuxJobManager(sheet, plan, folder, args.fastq, settings,
                                   integrity_check=checker.check_job if checker else None,
-                                  finished_check=checker.problems_in_finished_job if checker else None)
+                                  finished_check=checker.problems_in_finished_job if checker else None,
+                                  code_state=repository_state)
         mode = next((MODES[name] for name in MODES if getattr(args, name)), RunMode.NEW)
         result = manager.run(mode)
         RunFinisher(sheet, plan, folder, args.fastq, settings, checker=checker, checksums=args.checksums,

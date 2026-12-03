@@ -375,15 +375,32 @@ def _cancel_on_sigterm():
     finally:
         signal.signal(signal.SIGTERM, previous)
 
+NO_COMMIT = "unknown"         # what report.repository_state() gives when it cannot find the commit; a test keeps them equal
+
+
+def code_changed(before, after):
+    """Whether two records of the running code, {"git_commit", "git_dirty"}, are known to be different versions of it. With
+    no commit on either side nothing can be compared, and uncommitted changes on both sides count as the same."""
+    if NO_COMMIT in (before["git_commit"], after["git_commit"]):
+        return False
+    return (before["git_commit"], before["git_dirty"]) != (after["git_commit"], after["git_dirty"])
+
+
+def describe_code(state):
+    """A commit as it is shown in a message: its first ten characters, and a note if the checkout had uncommitted changes."""
+    return state["git_commit"][:10] + (" plus uncommitted changes" if state["git_dirty"] else "")
 
 class DemuxJobManager:
     """Runs the jobs of a plan in an output folder. The caller makes the manifest and calls folder.finish() afterwards.
 
     `integrity_check(job, files, result)`, if given, is called after a job's pass and before its files are committed. It
     raises if the files cannot be trusted. `finished_check(job, record)`, if given, is used when --resume is asked to
-    re-read the finished jobs too (settings.verify_all). It returns a list of problems, empty when the files are fine."""
+    re-read the finished jobs too (settings.verify_all). It returns a list of problems, empty when the files are fine.
+    `code_state()`, if given, returns {"commit", "dirty"} for the code that is running. Each start of the run is then
+    recorded in the run record, and --resume warns when the run was last worked on with other code."""
 
-    def __init__(self, sheet, plan, folder, raw_folder, settings=None, integrity_check=None, finished_check=None):
+    def __init__(self, sheet, plan, folder, raw_folder, settings=None, integrity_check=None, finished_check=None,
+                 code_state=None):
         self.sheet = sheet
         self.plan = plan
         self.folder = folder
@@ -391,6 +408,7 @@ class DemuxJobManager:
         self.settings = settings or RunSettings()
         self._integrity_check = integrity_check
         self._finished_check = finished_check
+        self._code_state = code_state
         self._groups = {group.shared: group for group in sheet.groups}
         self._bowtie2_version = None
         self._reference = None
@@ -446,11 +464,26 @@ class DemuxJobManager:
         pending = [job for job in self.plan.jobs if job not in done]
         self.folder.update_run_record(bowtie2=self._bowtie2_version, settings={
             "threads": self.settings.threads, "min_cover": effective_min_cover(self.sheet, self.settings),
-            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands})
+            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands}, **self._code_fields(mode))
         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
                       len(pending), len(done), self._bowtie2_version)
         results = [self._run_one(job) for job in pending]
         return RunResult(results=results, skipped=[job for job in self.plan.jobs if job in done])
+
+    def _code_fields(self, mode):
+        """The run record's code_history with this start added: which commit of tileseq_demux started or resumed the run, and
+        when. A resumed run whose last worker was other code gets a warning and not a refusal: the version number in the
+        fingerprint refuses a change that is known to matter, and this catches a change that nobody wrote down."""
+        if self._code_state is None:
+            return {}
+        state = self._code_state()
+        now = {"git_commit": state["commit"], "git_dirty": state["dirty"]}
+        history = self.folder.read_run_record().get("code_history", [])
+        if history and code_changed(history[-1], now):                 # only a resumed run has a history to compare with
+            self.log.warning("this run was last worked on with tileseq_demux commit %s and is being resumed with commit %s; "
+                             "if the code changed in between, the jobs that are finished may not match the rest. "
+                             "To start over, run with --force.", describe_code(history[-1]), describe_code(now))
+        return {"code_history": history + [{"event": mode.value, "time": _timestamp(), **now}]}
 
     def _run_one(self, job):
         try:

@@ -9,6 +9,7 @@ Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
 import gzip
 import hashlib
+import logging
 import os
 import shutil
 import signal
@@ -21,6 +22,7 @@ from unittest import mock
 
 from TileSeqDemux import jobs as J
 from TileSeqDemux import output as O
+from TileSeqDemux import report as R
 from TileSeqDemux.align import AlignerError, AlignmentFormatError
 from TileSeqDemux.fastq import FastqFormatError
 from TileSeqDemux.sheet import SheetReader
@@ -65,10 +67,11 @@ class RunTestCase(unittest.TestCase):
         with open(path, "w") as handle:
             handle.write(text)
 
-    def manager(self, sheet=None, settings=None, check=None):
+    def manager(self, sheet=None, settings=None, check=None, code_state=None):
         sheet = sheet or self.sheet
         plan = O.OutputPlan.build(sheet, self.raw, sorted(os.listdir(self.raw)))
-        return J.DemuxJobManager(sheet, plan, O.OutputFolder(self.out, plan), self.raw, settings or self.settings, check)
+        return J.DemuxJobManager(sheet, plan, O.OutputFolder(self.out, plan), self.raw, settings or self.settings, check,
+                                 code_state=code_state)
 
     def run_new(self, **keywords):
         manager = self.manager(**keywords)
@@ -457,6 +460,100 @@ class MarkerDuringTheRunTests(RunTestCase):
         manager, _ = self.run_new()
         self.finish(manager)
         self.assertFalse(os.path.exists(manager.folder.marker))
+
+def code(commit, dirty=False):
+    """A code_state that reports one version of the code."""
+    return lambda: {"commit": commit, "dirty": dirty}
+
+
+class CodeHistoryTests(RunTestCase):
+    A, B = "a" * 40, "b" * 40
+
+    def first_run(self, state):
+        """A run made with the code `state` that stops after job 97."""
+        manager = self.manager(check=failing_for("98"), code_state=state)
+        with self.assertRaises(J.JobFailed):
+            manager.run(O.RunMode.NEW)
+        return manager
+
+    def resume_with(self, state):
+        """Resume with the code `state`. Returns the manager, the result and the warnings that were logged."""
+        manager = self.manager(code_state=state)
+        with mock.patch.object(logging.getLogger(J.LOGGER_NAME), "warning") as warning:
+            result = manager.run(O.RunMode.RESUME)
+        return manager, result, [call[0][0] % call[0][1:] for call in warning.call_args_list]
+
+    @staticmethod
+    def history(manager):
+        return manager.folder.read_run_record()["code_history"]
+
+    def test_a_new_run_records_the_code_that_started_it(self):
+        entries = self.history(self.first_run(code(self.A)))
+        shown = [(entry["event"], entry["git_commit"], entry["git_dirty"]) for entry in entries]
+        self.assertEqual(shown, [("new", self.A, False)])
+        self.assertIn("time", entries[0])
+
+    def test_resuming_with_the_same_code_adds_an_entry_and_does_not_warn(self):
+        self.first_run(code(self.A))
+        manager, result, warnings = self.resume_with(code(self.A))
+        self.assertEqual(warnings, [])
+        self.assertEqual([entry["event"] for entry in self.history(manager)], ["new", "resume"])
+        self.assertEqual([item.job for item in result.results], ["98"])
+
+    def test_resuming_with_other_code_warns_with_both_commits_and_still_runs(self):
+        self.first_run(code(self.A))
+        manager, result, warnings = self.resume_with(code(self.B))
+        self.assertEqual(len(warnings), 1)
+        for expected in ("a" * 10, "b" * 10, "--force"):
+            self.assertIn(expected, warnings[0])
+        self.assertEqual([item.job for item in result.results], ["98"])                      # a warning, not a refusal
+        self.assertEqual([entry["git_commit"] for entry in self.history(manager)], [self.A, self.B])
+
+    def test_uncommitted_changes_on_one_side_count_as_other_code(self):
+        self.first_run(code(self.A, dirty=False))
+        _, _, warnings = self.resume_with(code(self.A, dirty=True))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("plus uncommitted changes", warnings[0])
+
+    def test_uncommitted_changes_on_both_sides_are_taken_to_be_the_same(self):
+        self.first_run(code(self.A, dirty=True))
+        _, _, warnings = self.resume_with(code(self.A, dirty=True))
+        self.assertEqual(warnings, [])
+
+    def test_an_unknown_commit_cannot_be_compared(self):
+        for before, after in ((J.NO_COMMIT, self.B), (self.A, J.NO_COMMIT), (J.NO_COMMIT, J.NO_COMMIT)):
+            with self.subTest(f"{before[:7]} then {after[:7]}"):
+                shutil.rmtree(self.out, ignore_errors=True)               # each pair starts from an empty place
+                self.first_run(code(before))
+                _, _, warnings = self.resume_with(code(after))
+                self.assertEqual(warnings, [])
+
+    def test_without_a_code_state_nothing_is_recorded(self):
+        manager = self.failed_run("98")
+        self.assertNotIn("code_history", manager.folder.read_run_record())
+
+    def test_force_starts_the_history_again(self):
+        self.first_run(code(self.A))
+        manager = self.manager(code_state=code(self.B))
+        manager.run(O.RunMode.FORCE)
+        self.assertEqual([(entry["event"], entry["git_commit"]) for entry in self.history(manager)], [("force", self.B)])
+
+    def test_the_warning_is_in_the_log_file(self):
+        self.first_run(code(self.A))
+        self.manager(code_state=code(self.B)).run(O.RunMode.RESUME)
+        with open(os.path.join(self.out, "demux_logs", "demux.log")) as handle:
+            self.assertIn("is being resumed with commit " + "b" * 10, handle.read())
+
+    def test_a_commit_that_cannot_be_found_has_the_same_name_here_and_in_the_report(self):
+        self.assertEqual(J.NO_COMMIT, R.UNKNOWN)
+
+    def test_which_pairs_of_records_count_as_a_change(self):
+        record = lambda commit, dirty: {"git_commit": commit, "git_dirty": dirty}
+        cases = [(("a", False), ("a", False), False), (("a", False), ("b", False), True), (("a", False), ("a", True), True),
+                 (("a", True), ("a", True), False), ((J.NO_COMMIT, None), ("a", False), False)]
+        for before, after, expected in cases:
+            with self.subTest(f"{before} then {after}"):
+                self.assertEqual(J.code_changed(record(*before), record(*after)), expected)
 
 class CancellationTests(RunTestCase):
     def send_sigterm_once_both_aligners_are_running(self):

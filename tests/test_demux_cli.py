@@ -497,6 +497,46 @@ class RecordedTests(CliTestCase):
         self.assertEqual(code, 1)
         self.assertIn(f'tool_version was "{__version__}", now "9.9.9"', err)
 
+class CodeStateTests(CliTestCase):
+    """The run record names the code that worked on a run, and --resume warns when it was other code."""
+
+    @staticmethod
+    def code(commit, dirty=False):
+        return mock.patch.object(C, "repository_state", return_value={"commit": commit, "dirty": dirty})
+
+    def log_file_text(self):
+        with open(os.path.join(self.out, "demux_logs", "demux.log")) as handle:
+            return handle.read()
+
+    def test_a_run_records_the_commit_of_the_code(self):
+        with self.code("c" * 40):
+            self.run_command()
+        entry = self.run_record()["code_history"][0]
+        self.assertEqual((entry["event"], entry["git_commit"], entry["git_dirty"]), ("new", "c" * 40, False))
+
+    def test_resuming_with_other_code_warns_on_the_screen_when_warnings_are_shown(self):
+        with self.code("a" * 40):
+            self.interrupted_run()
+        with self.code("b" * 40):
+            code, _, err = self.run_command("--resume", "--log-level", "WARNING")
+        self.assertEqual(code, 0)
+        self.assertIn("is being resumed with commit " + "b" * 10, err)
+
+    def test_the_warning_is_kept_in_the_log_file_when_the_screen_shows_only_errors(self):
+        with self.code("a" * 40):
+            self.interrupted_run()
+        with self.code("b" * 40):
+            code, _, err = self.run_command("--resume")                  # the command has --log-level ERROR
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("is being resumed with commit " + "b" * 10, self.log_file_text())
+
+    def test_resuming_with_the_same_code_does_not_warn(self):
+        with self.code("a" * 40):
+            self.interrupted_run()
+            code, _, err = self.run_command("--resume", "--log-level", "WARNING")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([entry["event"] for entry in self.run_record()["code_history"]], ["new", "resume"])
+
 class AttachedValueTests(CliTestCase):
     """A value written against its option, -fraw, is the same as -f raw on every Python version."""
 

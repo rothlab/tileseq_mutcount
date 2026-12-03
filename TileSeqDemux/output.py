@@ -300,6 +300,10 @@ class OutputFolder:
             raise OutputFolderError(f"{self.path} is the raw FASTQ folder. The output must be a different folder.")
 
     # -- during a run -------------------------------------------------------------------------------------------
+    def read_run_record(self):
+        """The fields of demux_logs/demux_run.json so far, or an empty dict if there is none yet."""
+        return self._read_json(self.run_record)
+    
     def update_run_record(self, **fields):
         """Add or change fields of demux_logs/demux_run.json. It is written whole and renamed into place."""
         record = self._read_json(self.run_record)
