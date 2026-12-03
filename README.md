@@ -318,3 +318,226 @@ optional arguments:
                         set log level: debug, info, warning, error, critical.
                         (default = debug)
 ```
+## tileseq_demux
+
+`tileseq_demux` splits sequencing files in which **two tiles share one sequencing index** into one FASTQ pair per sample, so that `tileseq_mut` can run on them as it always does. You run it once, before `tileseq_mut`, and give `tileseq_mut` the folder it makes. `pip install TileSeqMut` installs both commands.
+
+It never changes your raw files. It writes a new folder with one R1 and one R2 file for every sample on the sheet, and links to the raw files of the samples that did not need splitting.
+
+### Quick start
+
+```bash
+# 1. Check the inputs and see what would be written. Nothing is written.
+tileseq_demux -p sheet.csv -f raw_fastq/ -o demux/ --dry-run
+
+# 2. Run it. --threads is for each of the two bowtie2 processes of a job.
+tileseq_demux -p sheet.csv -f raw_fastq/ -o demux/ --threads 4
+
+# 3. Run tileseq_mut on the new folder instead of the raw one.
+tileseq_mut -p sheet.csv -f demux/ -o results/ -n run1 --calibratePhredPh
+```
+
+You need Python 3.7 or later, and `bowtie2` and `bowtie2-build` on the `PATH` (tested with bowtie2 2.5.5). `-o` is the folder that `tileseq_demux` makes (unlike `tileseq_mut -o`, it does not have to exist), and it must not be the raw folder.
+
+The dry run prints the plan: the tiles it found with the shortest alignment that counts for each, the jobs, and the files it would write. This is its output for four samples from Plate 2:
+
+```
+minimum coverage 0.9, CDS start 111
+index shared by 2 samples:
+  sample 97       tile 1   CDS 4-39, minimum mapped length 32  (shared: holds the FASTQ files)
+  sample 193      tile 12  CDS 1117-1188, minimum mapped length 64
+index shared by 2 samples:
+  sample 102      tile 6   CDS 481-585, minimum mapped length 94  (shared: holds the FASTQ files)
+  sample 198      tile 7   CDS 586-687, minimum mapped length 91
+job 97: reads 97_S97_R1_001.fastq.gz and 97_S97_R2_001.fastq.gz
+  writes 97_S97_R1_001.fastq.gz, 97_S97_R2_001.fastq.gz, 193_S193_R1_001.fastq.gz, 193_S193_R2_001.fastq.gz
+job 102: reads 102_S102_R1_001.fastq.gz and 102_S102_R2_001.fastq.gz
+  writes 102_S102_R1_001.fastq.gz, 102_S102_R2_001.fastq.gz, 198_S198_R1_001.fastq.gz, 198_S198_R2_001.fastq.gz
+links to raw files (unshared samples and other FASTQ files): 12
+```
+
+A real run logs a line for every million pairs, then ends with a summary:
+
+```
+run complete: 2 job(s) run now, 0 already complete
+  job 97: 250,000 pairs in, 245,406 assigned, 4,594 unassigned
+  job 102: 250,000 pairs in, 244,572 assigned, 5,428 unassigned
+manifest: demux/demux_manifest.tsv
+```
+
+### What you need to give it
+
+**The parameter sheet** is the same CSV that `tileseq_mut` reads, plus one section that says which samples share an index:
+
+```
+,,,,
+Index Samples,,,,
+Shared Sample ID,Unique Sample ID,,,
+97,193,,,
+102,198,,,
+```
+
+The shared ID is the sample whose raw FASTQ files hold both tiles. The unique ID names the sample of the second tile. Both must also be in the ordinary sample table, which gives each one its tile. The empty row above `Index Samples` is required: without it `tsm csv2json` reads the section as part of the table above. A sheet without the section is not an error: no samples share an index, so there is nothing to split, and `tileseq_demux` says so and exits with 0. A label that is only spelled differently (`index samples`) is an error, because that is more likely a typo.
+
+A pair is assigned to a tile when it passes that tile's test, which uses the sheet's `Minimum coverage` (or `--min-cover`) and the tile's length. The dry run prints the shortest alignment that counts for each tile as its `minimum mapped length`.
+
+**The raw FASTQ folder** is read, never written. Only files directly in it that end in `.fastq.gz` are seen. A sample's ID is the first `_` part of the file name, and R1 and R2 are recognised by `_R1_` and `_R2_` in the name, as in `tileseq_mut`. Each shared sample needs exactly one R1 file and one R2 file there.
+
+### What a run makes
+
+```
+demux/
+    97_S97_R1_001.fastq.gz  97_S97_R2_001.fastq.gz       the pairs of the shared sample's tile
+    193_S193_R1_001.fastq.gz  193_S193_R2_001.fastq.gz   the pairs of the second tile
+    98_S98_R1_001.fastq.gz ...                           links to the raw files of everything else, Undetermined_* included
+    demux_manifest.tsv                                   what is in the folder and what became of every pair; written last
+    demux_logs/                                          demux.log, demux_run.json, output_plan.json, jobs/<ID>/job.json
+    INCOMPLETE_RUN.txt                                   there while the run has not finished
+```
+
+The tile files are named `{ID}_S{ID}_R1_001.fastq.gz` and `{ID}_S{ID}_R2_001.fastq.gz`, the way `tileseq_mut` expects, and their records are copied as they are, in the order of the raw file. The links are absolute symbolic links, so `tileseq_mut` finds every sample in one folder, and the `Undetermined_*` files that `--calibratePhredPh` needs are among them. Pairs that were not assigned to a tile are counted in the manifest and written nowhere.
+
+Each job (the samples that share one index) is committed on its own: while it runs its files end in `.tmp`, which `tileseq_mut` ignores, and they get their final names only after they have been re-read and found whole. **A file with a final name is complete.**
+
+**What became of every pair** (the `categories` of the manifest):
+
+| Category | Meaning |
+|---|---|
+| `assigned:<tile>` | the pair passed that tile's test; it is in that sample's files |
+| `r1_unmapped`, `r2_unmapped`, `both_unmapped` | one or both mates did not align to the gene |
+| `off_tile` | both mates aligned, but the pair passes no tile's test |
+| `ambiguous` | the pair passes more than one tile's test; dropped, or written to every tile that takes it with `--ambiguous both` |
+
+For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs to tile 1, 5,493,189 to tile 12, 135,827 off-tile, 27,129 with R1 unmapped, 26,732 with R2 unmapped, 11,388 with both unmapped, and none ambiguous. Off-tile pairs are described in the manifest by where they lie, but never changed or written anywhere.
+
+### The manifest
+
+`demux_manifest.tsv` is for people and for scripts. `tileseq_mut` does not read it. Lines that start with `# ` say how the run was made (tool version, git commit, bowtie2, the sheet, the raw folder, the strands, the minimum coverage, what was done with ambiguous pairs). Each `## name` line starts a table:
+
+| Table | One row for | Columns |
+|---|---|---|
+| `## samples` | each sample the folder holds files for | `sample`, `job`, `role` (shared or unique), `tile`, `r1_file`, `r2_file`, `pairs`, `percent_of_job`, `r1_bytes`, `r2_bytes`, and with `--checksums` `r1_sha256`, `r2_sha256` |
+| `## jobs` | each index group | `job`, `pairs_in`, `assigned`, `unassigned`, `assigned_percent`, `r1_aligned`, `r2_aligned`, `wall_seconds` |
+| `## categories` | each category of each group, including those with none | `job`, `category`, `pairs`, `percent_of_job` |
+| `## off_tile_regions` | where the off-tile pairs lie: a tile number, `mixed` (the mates lie in different places), or `outside_tiles` | `job`, `region`, `pairs`, `percent_of_off_tile`, `meaning` |
+| `## links` | each raw file the folder links to | `name`, `target` |
+
+`demux_logs/demux_run.json` records the command that was run, the versions of `tileseq_demux`, Python and bowtie2, the git commit, the sheet's SHA-256, the size and time of every input, and for every job its time, CPU and peak memory.
+
+### Options
+
+| Option | |
+|---|---|
+| `-p`, `--param` | the parameter sheet (CSV), with an Index Samples section |
+| `-f`, `--fastq` | the folder with the raw FASTQ files; nothing in it is changed |
+| `-o`, `--output` | the folder to make; it must not be the FASTQ folder |
+| `--threads N` | threads for each bowtie2 process; there are two for a job (default 1) |
+| `--min-cover C` | override the sheet's `Minimum coverage` |
+| `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`) |
+| `--rc` | align both strands for both mates, like `tileseq_mut -rc` (see below) |
+| `--resume` | finish an unfinished run, redoing only what is not complete |
+| `--force` | start over in a folder an earlier run made |
+| `--keep-tmp` | keep the `.tmp` files of a job that failed, for looking at them |
+| `--verify-all` | with `--resume`, also re-read the files of the finished jobs |
+| `--skip-verify` | do not re-read the new files before they get their names; this saves about 7% of a run, but nothing then checks that each file is whole |
+| `--checksums` | put a SHA-256 for every file in the manifest (about 5 seconds for 560 MB) |
+| `--dry-run` | check the inputs, print what would be written and stop |
+| `--bowtie2`, `--bowtie2-build` | the commands to use when they are not on the `PATH` |
+| `--log-level` | what is shown on screen: `DEBUG`, `INFO`, `WARNING` or `ERROR`; the log file always keeps `INFO` |
+| `-v`, `--version` | print the version of `tileseq_demux` |
+
+Options can be written `-p sheet.csv`, `-psheet.csv` or `--param=sheet.csv`. They cannot be shortened (`--res` is refused), and a mistyped option is named in the error, with the nearest real one.
+
+### Read direction and `--rc`
+
+Like `tileseq_mut`, `tileseq_demux` aligns R1 to the forward strand and R2 to the reverse strand. If a library runs the other way round, most pairs will show as unmapped in the manifest (this has not been tried on a real library of that kind); `--rc` then aligns both strands of both mates, as `tileseq_mut -rc` does, and you should give `tileseq_mut` the same setting. On a normal library `--rc` hardly matters: in a test with 250,000 pairs it moved one pair. The `# strands` line at the top of the manifest says which was used.
+
+### If a run stops, and the exit codes
+
+If a run is cut off, by a time limit, a crash or Ctrl-C, the folder keeps `INCOMPLETE_RUN.txt`, which says which job was running and how many are complete, and the unfinished job's `.tmp` files. Run the same command again with `--resume` and only the jobs that are not complete are redone. The message of every failure ends with the exact command to run next.
+
+| The folder | Without a flag | `--resume` | `--force` |
+|---|---|---|---|
+| does not exist, or is empty | runs | runs | runs |
+| holds an unfinished run | refused | finishes it | starts over |
+| holds a complete run | refused | says there is nothing to do | starts over |
+| was not made by `tileseq_demux` | refused | refused | refused: nothing in it is touched |
+
+`--resume` refuses, and tells you why, if a finished job no longer matches: the sheet or a setting changed, a raw file changed size, a finished file is missing or changed, or `tileseq_demux` itself changed in a way that matters (its own version number differs). Use `--force` to start over, or put things back as they were. It only warns, and carries on, if the git commit of the code differs from the one the run was last worked on with.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | done, or nothing to do |
+| `1` | refused or failed; the message ends with the command to run next |
+| `2` | a mistake in the command line |
+| `130` | interrupted with Ctrl-C |
+| `143` | cancelled by SIGTERM, which is what `scancel` sends |
+
+### Running it on a cluster (Slurm)
+
+A job inherits the environment you submit it from, so activate the environment that has `tileseq_demux` and `bowtie2` before `sbatch`, or activate it inside the script.
+
+```bash
+#!/bin/bash
+#SBATCH -p dept_cpu            # your partition
+#SBATCH -c 8                   # two bowtie2 processes of 4 threads each, plus Python
+#SBATCH --mem=2G               # a run needs about 120 MB in all; this is generous
+#SBATCH -t 04:00:00            # see the timings below
+#SBATCH -J demux
+#SBATCH -o demux_%j.out
+#SBATCH -e demux_%j.err
+
+exec tileseq_demux -p sheet.csv -f raw_fastq/ -o demux/ --threads 4
+```
+
+Use `exec` when `tileseq_demux` is the only command in the script. Slurm sends the cancel signal (from `scancel` or a time limit) only to the script's shell, so without `exec` `tileseq_demux` never sees it; with `exec` it cleans up, records which job was running, and exits with 143. If the script has other commands, start `tileseq_demux` in the background and pass the signal on:
+
+```bash
+tileseq_demux -p sheet.csv -f raw_fastq/ -o demux/ --threads 4 &
+PID=$!
+trap 'kill -TERM "$PID"; wait "$PID"' TERM
+wait "$PID"
+```
+
+Either way, a run that is stopped can be continued with `--resume`. (`srun` inside a batch script failed with a CPU-binding error on the Pitt cluster, so it is not recommended here.)
+
+**Timings.** On 8 cores (`--threads 4`), two whole samples of Plate 2 took 46 minutes: 10.4 million pairs in 31 minutes and 9.2 million in 12 minutes, plus about 10 seconds per million pairs for the check that re-reads the new files. That is between 1.3 and 3 minutes per million pairs, depending on the sample. The groups of a run go one after another, so a full plate of 96 groups of this size would take about 37 hours in one job: ask for a long enough time limit, or use `--resume` after each limit. Memory is flat, about 25 MB for Python and 100 MB for bowtie2, whatever the size of the sample. More cores speed up bowtie2, but a sample like the 9.2 million one is already close to the limit of one Python thread (about 15,000 pairs per second). Times vary with the node.
+
+### What to back up
+
+Back up the raw FASTQ files and the parameter sheet: they are the data. The `demux` folder can be made again from them. `demux_logs/demux_run.json` records the version, the commit and the settings that made a folder, and `--checksums` puts a SHA-256 for every file in the manifest, so a copy can be checked later. Two runs with the same inputs, settings, version and bowtie2 give identical files.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `the following arguments are required: ...` | `-p`, `-f` and `-o` are all needed; the message also names any option it did not recognise |
+| `shared sample 97: expected one R1 file in raw_fastq, found 0` | name the files `97_..._R1_...fastq.gz` and `97_..._R2_...fastq.gz` and put them directly in the folder |
+| `output folder ... is the same folder as the raw FASTQ folder` | give `-o` a new folder; a tile file can have the raw file's name and would overwrite it |
+| `... is not empty and was not made by tileseq_demux` | choose another folder, or empty it yourself |
+| `This run did not finish` (the marker file) or a refusal naming `--resume` | run the same command with `--resume` |
+| `a finished job no longer matches this run` | read the reasons; put things back, or use `--force` |
+| `cannot find bowtie2 on the PATH` | activate the environment that has bowtie2, or give `--bowtie2` and `--bowtie2-build` |
+
+### Versions and releases
+
+There are two version numbers, and they are changed for different reasons.
+
+| | Where it is written | It changes when | Shown by |
+|---|---|---|---|
+| The release of `TileSeqMut`, which installs all the commands | `version=` in `setup.py` | you upload a new build; PyPI never accepts the same number twice | `pip show TileSeqMut`, `tileseq_mut --version` |
+| `tileseq_demux`'s own number | `__version__` in `TileSeqDemux/__init__.py` | the same input would give different output files or records | `tileseq_demux --version`, `tool_version` in the run record |
+
+A change to `mergeRuns` is a new release and does not touch `tileseq_demux`'s number. A change to how `tileseq_demux` assigns pairs changes its number, and then a run started with the old number cannot be resumed. To make a release: change `version=` in `setup.py`, then `make wheel`, `make install` or `make upload`.
+
+### Installing for development, and the tests
+
+```bash
+git clone https://github.com/rothlab/tileseq_mutcount && cd tileseq_mutcount
+pip install -e .                                     # also makes TileSeqMut.egg-info/ in the folder
+python -m pytest tests                               # or, without pytest:
+python -m unittest discover -s tests -p "test_demux_*.py"
+PYTHONPATH=$PWD python -m TileSeqDemux --help        # the command, without installing
+```
+
+The tests of `tileseq_demux` do not need bowtie2: they use a stand-in for it. `TileSeqDemux` imports nothing from `TileSeqMut`, and a test checks that.
