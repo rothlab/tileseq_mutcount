@@ -5,6 +5,8 @@ document every option the command has, list no option it does not have, and name
 categories and the files that the code uses. It cannot say whether the words are right, but it fails when a name in the
 code and a name in the README stop agreeing.
 
+TODO: Check for existing linters that can do this, and if there is one, use it instead of this test.
+
 Run with:  python -m pytest tests/test_demux_readme.py -v     (from the repository root)
 Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
