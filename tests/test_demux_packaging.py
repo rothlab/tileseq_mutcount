@@ -136,6 +136,25 @@ class SetupTests(unittest.TestCase):
         self.assertIn("bin/tileseq_demux", self.listed_scripts())
         self.assertIn("bin/tileseq_mut", self.listed_scripts())
 
+    @unittest.skipUnless(importlib.util.find_spec("setuptools"), "setuptools is not installed")
+    def test_only_the_two_packages_are_installed(self):
+        """What find_packages() of setup.py takes into the build. The prototypes and the archived scripts are not in it."""
+        from setuptools import find_packages
+        self.assertEqual(sorted(find_packages(ROOT)), ["TileSeqDemux", "TileSeqMut"])
+
+    def test_the_prototypes_and_the_archived_scripts_are_not_packages(self):
+        """A folder with an __init__.py is found by find_packages(). These two must stay folders of files."""
+        for folder in ("prototypes", "legacy"):
+            for directory, _, names in os.walk(os.path.join(ROOT, folder)):
+                with self.subTest(os.path.relpath(directory, ROOT)):
+                    self.assertNotIn("__init__.py", names)
+
+    def test_setup_py_does_not_name_a_file_of_them(self):
+        paths = re.findall(r"""['"]([^'"]+)['"]""", read(SETUP))
+        for folder in ("prototypes", "legacy"):
+            with self.subTest(folder):
+                self.assertEqual([path for path in paths if path.startswith(folder)], [])
+
     def test_the_release_number_is_a_plain_string_in_setup_py(self):
         text = read(SETUP)
         self.assertRegex(text, r"""version=["']\d+\.\d+\.\d+["']""")
