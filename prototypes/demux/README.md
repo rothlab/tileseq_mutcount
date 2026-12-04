@@ -17,6 +17,8 @@ Tools and records from the development of `tileseq_demux` (tickets 1.2 to 1.6). 
 | `run_unit_tests.sh` | Runs the unit tests with a real sheet, so the one test that needs one is not skipped. | by hand, on the cluster |
 | `expected/` | The counts of whole samples 97 and 102 from the 1.2 table, one row per category. | `f4_full.sbatch`, `check_acceptance.py` |
 | `evidence/` | The scripts of ticket 1.2 that produced the evidence for the method: what each one is for and what it showed. See `evidence/README.md`. | nothing; kept as a record |
+| `compare_with_intern.py` | Compares a whole-plate run with the first demultiplexer's per-tile files: for each sample the share of the old pairs the new output has, the pairs it adds, the pairs in two tiles of a group, and whether R2 agrees with R1. Read-only. | ticket 1.8; tests in `tests/test_demux_compare_with_intern.py` |
+| `compare_with_intern.sbatch` | Runs it as a Slurm job with 8 workers, about half an hour for a plate. | ticket 1.8 |
 
 ## Running the acceptance
 
