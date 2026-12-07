@@ -1,0 +1,1545 @@
+diff --git a/README.md b/README.md
+index 773ab62..1daca72 100644
+--- a/README.md
++++ b/README.md
+@@ -322,7 +322,7 @@ optional arguments:
+ 
+ `tileseq_demux` splits sequencing files in which **two tiles share one sequencing index** into one FASTQ pair per sample, so that `tileseq_mut` can run on them as it always does. You run it once, before `tileseq_mut`, and give `tileseq_mut` the folder it makes. `pip install TileSeqMut` installs both commands.
+ 
+-It never changes your raw files. It writes a new folder with one R1 and one R2 file for every sample on the sheet, and links to the raw files of the samples that did not need splitting.
++It never changes your raw files. It writes a new folder with one R1 and one R2 file for every sample on the sheet, and links to the raw files of the samples that did not need splitting. With `--off-tile` it also writes, for each index group, the pairs that fit none of its tiles.
+ 
+ ### Quick start
+ 
+@@ -389,13 +389,14 @@ A pair is assigned to a tile when it passes that tile's test, which uses the she
+ demux/
+     97_S97_R1_001.fastq.gz  97_S97_R2_001.fastq.gz       the pairs of the shared sample's tile
+     193_S193_R1_001.fastq.gz  193_S193_R2_001.fastq.gz   the pairs of the second tile
++    off_tile/97_S97_off_tile_R1_001.fastq.gz ...         only with --off-tile: the pairs that fit none of the job's tiles
+     98_S98_R1_001.fastq.gz ...                           links to the raw files of everything else, Undetermined_* included
+     demux_manifest.tsv                                   what is in the folder and what became of every pair; written last
+     demux_logs/                                          demux.log, demux_run.json, output_plan.json, jobs/<ID>/job.json
+     INCOMPLETE_RUN.txt                                   there while the run has not finished
+ ```
+ 
+-The tile files are named `{ID}_S{ID}_R1_001.fastq.gz` and `{ID}_S{ID}_R2_001.fastq.gz`, the way `tileseq_mut` expects, and their records are copied as they are, in the order of the raw file. The links are absolute symbolic links, so `tileseq_mut` finds every sample in one folder, and the `Undetermined_*` files that `--calibratePhredPh` needs are among them. Pairs that were not assigned to a tile are counted in the manifest and written nowhere.
++The tile files are named `{ID}_S{ID}_R1_001.fastq.gz` and `{ID}_S{ID}_R2_001.fastq.gz`, the way `tileseq_mut` expects, and their records are copied as they are, in the order of the raw file. The links are absolute symbolic links, so `tileseq_mut` finds every sample in one folder, and the `Undetermined_*` files that `--calibratePhredPh` needs are among them. Pairs that were not assigned to a tile are counted in the manifest and, by default, written nowhere. With `--off-tile` the pairs of the `off_tile` category (both mates aligned to the gene, but the pair passes no tile's test) are also written, unchanged and in the order of the raw file, to an R1 and an R2 file for each index group, so that the pairs of a pooled sample can be accounted for. These files are in their own folder, `off_tile/`, and named `{ID}_S{ID}_off_tile_R1_001.fastq.gz` and `..._R2_...` after the job's shared sample; `tileseq_mut` reads only the files directly in its `-f` folder, so it does not see them. The other unassigned pairs (a mate that did not align, and ambiguous pairs that are dropped) are never written.
+ 
+ Each job (the samples that share one index) is committed on its own: while it runs its files end in `.tmp`, which `tileseq_mut` ignores, and they get their final names only after they have been re-read and found whole. **A file with a final name is complete.**
+ 
+@@ -405,14 +406,14 @@ Each job (the samples that share one index) is committed on its own: while it ru
+ |---|---|
+ | `assigned:<tile>` | the pair passed that tile's test; it is in that sample's files |
+ | `r1_unmapped`, `r2_unmapped`, `both_unmapped` | one or both mates did not align to the gene |
+-| `off_tile` | both mates aligned, but the pair passes no tile's test |
++| `off_tile` | both mates aligned, but the pair passes no tile's test; written to the job's files in `off_tile/` with `--off-tile` |
+ | `ambiguous` | the pair passes more than one tile's test; dropped, or written to every tile that takes it with `--ambiguous both` |
+ 
+ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs to tile 1, 5,493,189 to tile 12, 135,827 off-tile, 27,129 with R1 unmapped, 26,732 with R2 unmapped, 11,388 with both unmapped, and none ambiguous. Off-tile pairs are described in the manifest by where they lie, but never changed or written anywhere.
+ 
+ ### The manifest
+ 
+-`demux_manifest.tsv` is for people and for scripts. `tileseq_mut` does not read it. Lines that start with `# ` say how the run was made (tool version, git commit, bowtie2, the sheet, the raw folder, the strands, the minimum coverage, what was done with ambiguous pairs). Each `## name` line starts a table:
++`demux_manifest.tsv` is for people and for scripts. `tileseq_mut` does not read it. Lines that start with `# ` say how the run was made (tool version, git commit, bowtie2, the sheet, the raw folder, the strands, the minimum coverage, what was done with ambiguous pairs, whether the off-tile pairs were written). Each `## name` line starts a table:
+ 
+ | Table | One row for | Columns |
+ |---|---|---|
+@@ -420,6 +421,7 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
+ | `## jobs` | each index group | `job`, `pairs_in`, `assigned`, `unassigned`, `assigned_percent`, `r1_aligned`, `r2_aligned`, `wall_seconds` |
+ | `## categories` | each category of each group, including those with none | `job`, `category`, `pairs`, `percent_of_job` |
+ | `## off_tile_regions` | where the off-tile pairs lie: a tile number, `mixed` (the mates lie in different places), or `outside_tiles` | `job`, `region`, `pairs`, `percent_of_off_tile`, `meaning` |
++| `## off_tile_files` | each job that wrote its off-tile pairs (none unless `--off-tile` is given) | `job`, `r1_file`, `r2_file`, `pairs`, `percent_of_job`, `r1_bytes`, `r2_bytes`, and with `--checksums` `r1_sha256`, `r2_sha256` |
+ | `## links` | each raw file the folder links to | `name`, `target` |
+ 
+ `demux_logs/demux_run.json` records the command that was run, the versions of `tileseq_demux`, Python and bowtie2, the git commit, the sheet's SHA-256, the size and time of every input, and for every job its time, CPU and peak memory.
+@@ -435,6 +437,7 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
+ | `--min-cover C` | override the sheet's `Minimum coverage` |
+ | `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`) |
+ | `--rc` | align both strands for both mates, like `tileseq_mut -rc` (see below) |
++| `--off-tile` | also write the pairs that fit none of the tiles, to `off_tile/`; without it they are only counted |
+ | `--resume` | finish an unfinished run, redoing only what is not complete |
+ | `--force` | start over in a folder an earlier run made |
+ | `--keep-tmp` | keep the `.tmp` files of a job that failed, for looking at them |
+diff --git a/TileSeqDemux/__init__.py b/TileSeqDemux/__init__.py
+index d80a669..f5e9a01 100644
+--- a/TileSeqDemux/__init__.py
++++ b/TileSeqDemux/__init__.py
+@@ -1,4 +1,4 @@
+ # The version of tileseq_demux's behavior. It is not the release number of the TileSeqMut package, which is version= in
+ # setup.py and changes with every upload. Change this number when the same input would give different output files or
+ # records: a run that was started with another number cannot be resumed.
+-__version__ = "1.0.0"
+\ No newline at end of file
++__version__ = "1.1.0"
+\ No newline at end of file
+diff --git a/TileSeqDemux/cli.py b/TileSeqDemux/cli.py
+index c9271f5..a0ecd1f 100644
+--- a/TileSeqDemux/cli.py
++++ b/TileSeqDemux/cli.py
+@@ -184,6 +184,8 @@ class DemuxLauncher:
+         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
+                             help="what to do with pairs that pass the test of two tiles (default: drop)")
+         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
++        parser.add_argument("--off-tile", action="store_true",
++                            help="also write the pairs that fit none of the tiles, to off_tile/ (default: only count them)")
+         mode = parser.add_mutually_exclusive_group()
+         mode.add_argument("--resume", action="store_true",
+                           help="finish an unfinished run, redoing only what is not complete")
+@@ -254,7 +256,7 @@ class DemuxLauncher:
+         if not sheet.needs_demultiplexing:
+             print("nothing to do: no samples share an index")
+             return
+-        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)))
++        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)), off_tile=args.off_tile)
+         if args.dry_run:
+             print("\n".join(plan.describe()))
+             return
+diff --git a/TileSeqDemux/jobs.py b/TileSeqDemux/jobs.py
+index 395b98e..ae9014a 100644
+--- a/TileSeqDemux/jobs.py
++++ b/TileSeqDemux/jobs.py
+@@ -7,7 +7,8 @@
+ 
+ A job reads the pooled R1 and R2 files once. Two bowtie2 processes align the mates to the whole gene, and their output is
+ joined to the reads as it streams past, so memory does not depend on the size of the files. Each pair is classified and
+-written to the file of its tile. When the pass is over, the job checks that bowtie2 behaved and that every count agrees.
++written to the file of its tile, and a pair that fits none of the tiles is written to the job's off-tile files, when the plan
++has them. When the pass is over, the job checks that bowtie2 behaved and that every count agrees.
+ Only then does the manager give the job's files their final names, and write the job's record as the very last step.
+ 
+ Settings are checked before anything is touched, so a mistyped option or an impossible minimum coverage stops the run at
+@@ -36,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
+ 
+ from TileSeqDemux import naming
+ from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
+-from TileSeqDemux.classify import POLICIES, PairClassifier, Tally
++from TileSeqDemux.classify import OFF_TILE, POLICIES, PairClassifier, Tally
+ from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
+ from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
+ from TileSeqDemux.report import IntegrityError
+@@ -146,10 +147,12 @@ class TileFiles:
+ 
+ @dataclass(frozen=True)
+ class JobFiles:
+-    """Everything a job reads and writes: the raw pair, the files of each tile (by tile number), and the bowtie2 logs."""
++    """Everything a job reads and writes: the raw pair, the files of each tile (by tile number), the files of the pairs that
++    fit no tile (None when the plan has none), and the bowtie2 logs."""
+     raw: Tuple[str, str]
+     tiles: Dict[str, TileFiles]
+     logs: Tuple[str, str]
++    off_tile: Optional[TileFiles] = None
+ 
+ 
+ @dataclass
+@@ -163,13 +166,15 @@ class JobResult:
+     cpu_seconds: Dict[str, float]       # "python" and "bowtie2" (the children of this process)
+     peak_rss_mb: Dict[str, float]       # the peak so far of this process and of its largest child
+     logs: Tuple[str, str] = ()
++    off_tile_files: Dict[str, dict] = field(default_factory=dict)       # like `files`, for the off-tile pairs
+ 
+     def to_record(self, fingerprint, started, finished):
+         """The job's record, demux_logs/jobs/<job>/job.json."""
+         return {"job": self.job, "status": "complete", "started": started, "finished": finished,
+                 "fingerprint": fingerprint, "pairs_in": self.tally["pairs_in"], "tally": self.tally,
+                 "aligned": {"r1": self.aligned[0], "r2": self.aligned[1]}, "files": self.files,
+-                "wall_seconds": self.wall_seconds, "cpu_seconds": self.cpu_seconds, "peak_rss_mb": self.peak_rss_mb,
++                "off_tile_files": self.off_tile_files, "wall_seconds": self.wall_seconds,
++                "cpu_seconds": self.cpu_seconds, "peak_rss_mb": self.peak_rss_mb,
+                 "bowtie2_logs": [os.path.basename(path) for path in self.logs]}
+ 
+ 
+@@ -183,8 +188,9 @@ def effective_min_cover(sheet, settings):
+     return sheet.min_cover if settings.min_cover is None else settings.min_cover
+ 
+ 
+-def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version):
+-    """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]}."""
++def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_tile=False):
++    """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]};
++    `off_tile` says whether the job also writes the pairs that fit none of its tiles."""
+     components = {
+         "sequence_sha256": hashlib.sha256(sheet.sequence.encode()).hexdigest(),
+         "cds_start": sheet.cds_start,
+@@ -192,6 +198,7 @@ def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version):
+         "min_cover": effective_min_cover(sheet, settings),
+         "ambiguous": settings.ambiguous,
+         "both_strands": settings.both_strands,
++        "off_tile": off_tile,
+         "bowtie2": bowtie2_version,
+         "tool_version": settings.tool_version,
+         "group": {"shared": group.shared, "unique": list(group.unique),
+@@ -307,7 +314,10 @@ class DemuxJob:
+         started = time.perf_counter()
+         cpu_before = _cpu_seconds()
+         tally = Tally(self._tile_numbers)
+-        outputs = TileOutputs({tile: files.tmp_paths for tile, files in self.files.tiles.items()})
++        paths = {tile: files.tmp_paths for tile, files in self.files.tiles.items()}
++        if self.files.off_tile is not None:
++            paths[OFF_TILE] = self.files.off_tile.tmp_paths               # a tile number is never called "off_tile"
++        outputs = TileOutputs(paths)
+         with ExitStack() as stack:
+             aligners = [stack.enter_context(self._aligner(mate)) for mate in (1, 2)]
+             for aligner in aligners:
+@@ -323,7 +333,7 @@ class DemuxJob:
+                          wall_seconds=round(time.perf_counter() - started, 2),
+                          cpu_seconds={name: round(cpu_after[name] - cpu_before[name], 2) for name in cpu_after},
+                          peak_rss_mb={name: round(size, 1) for name, size in _peak_megabytes().items()},
+-                         logs=self.files.logs)
++                         logs=self.files.logs, off_tile_files=self._off_tile_sizes(tally))
+ 
+     def _aligner(self, mate):
+         return MateAligner(self._reference_prefix, self.files.raw[mate - 1], mate, self._settings.threads,
+@@ -333,11 +343,14 @@ class DemuxJob:
+     def _pass(self, reader, streams, tally, outputs, aligners):
+         first_stream, second_stream = streams
+         classify, record, write = self._classifier.classify, tally.add, outputs.write
++        keep_off_tile = self.files.off_tile is not None
+         for count, pair in enumerate(reader.pairs(), 1):
+             assignment = classify(first_stream.take(pair.read_id), second_stream.take(pair.read_id))
+             record(assignment)
+             for tile in assignment.tiles:
+                 write(tile, pair)
++            if keep_off_tile and assignment.category == OFF_TILE:
++                write(OFF_TILE, pair)
+             if count % self.CHECK_EVERY == 0:
+                 self._check_in(count, aligners)
+ 
+@@ -348,8 +361,11 @@ class DemuxJob:
+ 
+     @staticmethod
+     def _check_counts(tally, outputs):
+-        if outputs.counts != tally.written:
+-            raise JobCheckError(f"pairs written {outputs.counts} do not agree with pairs counted {tally.written}")
++        expected = dict(tally.written)
++        if OFF_TILE in outputs.counts:
++            expected[OFF_TILE] = tally.categories[OFF_TILE]
++        if outputs.counts != expected:
++            raise JobCheckError(f"pairs written {outputs.counts} do not agree with pairs counted {expected}")
+ 
+     def _file_sizes(self, tally):
+         files = {}
+@@ -358,6 +374,14 @@ class DemuxJob:
+                 files[name] = {"size": os.path.getsize(path), "pairs": tally.written[tile]}
+         return files
+ 
++    def _off_tile_sizes(self, tally):
++        """Like _file_sizes, for the files of the off-tile pairs: empty when the job does not write them."""
++        if self.files.off_tile is None:
++            return {}
++        pairs = tally.categories[OFF_TILE]
++        return {name: {"size": os.path.getsize(path), "pairs": pairs}
++                for name, path in zip(self.files.off_tile.final_names, self.files.off_tile.tmp_paths)}
++
+ 
+ @contextmanager
+ def _cancel_on_sigterm():
+@@ -451,8 +475,9 @@ class DemuxJobManager:
+         return [f"job {finished.job}: {line}" for line in describe_differences(recorded, current)]
+ 
+     def _changed_files(self, finished):
++        recorded = {**finished.record.get("files", {}), **finished.record.get("off_tile_files", {})}
+         files = (RecordedFile(finished.job, name, self.folder.path_of(name), info.get("size"))
+-                 for name, info in finished.record.get("files", {}).items())
++                 for name, info in recorded.items())
+         problems = list(itertools.chain.from_iterable(RECORDED_FILE_RULES.check(file).problems for file in files))
+         if self.settings.verify_all and self._finished_check is not None and not problems:      # re-read what is there
+             problems += self._finished_check(finished.job, finished.record)
+@@ -464,7 +489,8 @@ class DemuxJobManager:
+         pending = [job for job in self.plan.jobs if job not in done]
+         self.folder.update_run_record(bowtie2=self._bowtie2_version, settings={
+             "threads": self.settings.threads, "min_cover": effective_min_cover(self.sheet, self.settings),
+-            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands}, **self._code_fields(mode))
++            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands,
++            "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
+         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
+                       len(pending), len(done), self._bowtie2_version)
+         results = [self._run_one(job) for job in pending]
+@@ -538,12 +564,24 @@ class DemuxJobManager:
+             tiles[self.sheet.samples[member].tile] = TileFiles(final_names=names, tmp_paths=tmp_paths)
+         os.makedirs(self.folder.job_folder(job), exist_ok=True)
+         logs = tuple(os.path.join(self.folder.job_folder(job), f"bowtie2_R{mate}.log") for mate in (1, 2))
+-        return JobFiles(raw=raw, tiles=tiles, logs=logs)
++        return JobFiles(raw=raw, tiles=tiles, logs=logs, off_tile=self._off_tile_files(job))
++
++    def _off_tile_files(self, job):
++        """The final names and .tmp paths of the job's off-tile files, or None when the plan has none. Their folder is
++        made."""
++        if not self.plan.off_tile_files(job):
++            return None
++        names = tuple(naming.off_tile_file_name(job, mate) for mate in (1, 2))
++        entries = {entry.name: entry for entry in self.plan.off_tile_files(job)}
++        tmp_paths = tuple(self.folder.path_of(entries[name].tmp_name) for name in names)
++        os.makedirs(os.path.dirname(tmp_paths[0]), exist_ok=True)
++        return TileFiles(final_names=names, tmp_paths=tmp_paths)
+ 
+     def _fingerprint(self, job):
+         raw_inputs = {f"R{mate}": [name, os.path.getsize(os.path.join(self.raw_folder, name))]
+                       for mate, name in enumerate(self.plan.raw_pairs[job], 1)}
+-        return job_fingerprint(self.sheet, self._groups[job], raw_inputs, self.settings, self._bowtie2_version)
++        return job_fingerprint(self.sheet, self._groups[job], raw_inputs, self.settings, self._bowtie2_version,
++                               off_tile=bool(self.plan.off_tile_files(job)))
+ 
+     @contextmanager
+     def _file_log(self):
+diff --git a/TileSeqDemux/naming.py b/TileSeqDemux/naming.py
+index 554a327..2025ef1 100644
+--- a/TileSeqDemux/naming.py
++++ b/TileSeqDemux/naming.py
+@@ -8,7 +8,10 @@ tileseq_mut finds its input like this:
+ Everything in tileseq_demux that decides which file belongs to which sample, or names a file it writes, goes through
+ this module, so the rules live in one place. Standard library only.
+ """
++import os
++
+ SUFFIX = ".fastq.gz"
++OFF_TILE_FOLDER = "off_tile"       # inside the output folder; the pairs that fit none of a job's tiles go here
+ 
+ 
+ def sample_id(file_name):
+@@ -22,6 +25,12 @@ def is_mate_file(file_name, sample, mate):
+     return file_name.startswith(sample + "_") and file_name.endswith(SUFFIX) and f"_R{mate}_" in after_id
+ 
+ 
++def off_tile_file_name(shared, mate):
++    """The name, inside the output folder, of the R1 or R2 file that holds a job's off-tile pairs. They are kept in a folder
++    of their own, so that tileseq_mut, which reads only the files directly inside its -f folder, does not see them."""
++    return os.path.join(OFF_TILE_FOLDER, f"{shared}_S{shared}_off_tile_R{mate}_001{SUFFIX}")
++
++
+ def tile_file_name(sample, mate):
+     """The name tileseq_demux gives the R1 or R2 file it writes for `sample`: {ID}_S{ID}_R{mate}_001.fastq.gz."""
+     return f"{sample}_S{sample}_R{mate}_001{SUFFIX}"
+diff --git a/TileSeqDemux/output.py b/TileSeqDemux/output.py
+index 6de71a1..0fd5dc2 100644
+--- a/TileSeqDemux/output.py
++++ b/TileSeqDemux/output.py
+@@ -42,8 +42,9 @@ PLAN_NAME = "output_plan.json"
+ JOBS_NAME = "jobs"
+ JOB_RECORD_NAME = "job.json"
+ 
+-TILE = "tile"       # a file tileseq_demux writes
+-LINK = "link"       # a symbolic link to a raw file
++TILE = "tile"                   # a file tileseq_demux writes: the pairs of one sample
++OFF_TILE_FILE = "off_tile"      # a file tileseq_demux writes: the pairs of one job that fit none of its tiles
++LINK = "link"                   # a symbolic link to a raw file
+ 
+ 
+ class PlanError(Exception):
+@@ -96,7 +97,7 @@ class PlannedFile:
+     """One file or link of the plan. `name` is the final name inside the output folder."""
+     kind: str
+     name: str
+-    job: Optional[str] = None       # tile files: the shared sample ID of the job that writes them
++    job: Optional[str] = None       # tile and off-tile files: the shared sample ID of the job that writes them
+     target: Optional[str] = None    # links: the absolute path of the raw file
+ 
+     @property
+@@ -115,15 +116,18 @@ class OutputPlan:
+         self._check_names_are_unique()
+ 
+     @classmethod
+-    def build(cls, sheet, raw_dir, raw_names):
+-        """`raw_names` are the file names found in `raw_dir`. Raises PlanError if a shared sample has no single pair."""
++    def build(cls, sheet, raw_dir, raw_names, off_tile=False):
++        """`raw_names` are the file names found in `raw_dir`. Raises PlanError if a shared sample has no single pair.
++        With `off_tile` every job also writes an R1 and an R2 file of the pairs that fit none of its tiles."""
+         raw_dir = os.path.abspath(raw_dir)
+         fastq_names = sorted(name for name in raw_names if name.endswith(naming.SUFFIX))
+         raw_pairs = {group.shared: cls._raw_pair(group.shared, fastq_names) for group in sheet.groups}
+         pooled = set(itertools.chain.from_iterable(raw_pairs.values()))
+         tiles = itertools.chain.from_iterable(cls._tile_entries(group) for group in sheet.groups)
++        groups = sheet.groups if off_tile else ()
++        off_tile_files = itertools.chain.from_iterable(cls._off_tile_entries(group) for group in groups)
+         links = [PlannedFile(LINK, name, target=os.path.join(raw_dir, name)) for name in fastq_names if name not in pooled]
+-        return cls(list(tiles) + links, raw_pairs)
++        return cls(list(tiles) + list(off_tile_files) + links, raw_pairs)
+ 
+     @staticmethod
+     def _raw_pair(shared, fastq_names):
+@@ -140,6 +144,11 @@ class OutputPlan:
+         for sample, mate in itertools.product(group.members, (1, 2)):
+             yield PlannedFile(TILE, naming.tile_file_name(sample, mate), job=group.shared)
+ 
++    @staticmethod
++    def _off_tile_entries(group):
++        for mate in (1, 2):
++            yield PlannedFile(OFF_TILE_FILE, naming.off_tile_file_name(group.shared, mate), job=group.shared)
++
+     def _check_names_are_unique(self):
+         counts = Counter(entry.name for entry in self.entries)
+         repeated = sorted(name for name, count in counts.items() if count > 1)
+@@ -150,6 +159,20 @@ class OutputPlan:
+     def tile_entries(self):
+         return tuple(entry for entry in self.entries if entry.kind == TILE)
+ 
++    @property
++    def off_tile_entries(self):
++        return tuple(entry for entry in self.entries if entry.kind == OFF_TILE_FILE)
++
++    @property
++    def has_off_tile(self):
++        """True when the jobs of this plan write their off-tile pairs."""
++        return bool(self.off_tile_entries)
++
++    @property
++    def written_entries(self):
++        """Every file the jobs write: the tile files and the off-tile files."""
++        return self.tile_entries + self.off_tile_entries
++
+     @property
+     def links(self):
+         return tuple(entry for entry in self.entries if entry.kind == LINK)
+@@ -157,6 +180,13 @@ class OutputPlan:
+     def tile_files(self, job):
+         return tuple(entry for entry in self.tile_entries if entry.job == job)
+ 
++    def off_tile_files(self, job):
++        return tuple(entry for entry in self.off_tile_entries if entry.job == job)
++
++    def job_files(self, job):
++        """Every file a job writes, the tile files first."""
++        return self.tile_files(job) + self.off_tile_files(job)
++
+     def describe(self):
+         """Lines for --dry-run: what each job reads and writes, and how many links there will be."""
+         lines = []
+@@ -164,6 +194,9 @@ class OutputPlan:
+             raw_r1, raw_r2 = self.raw_pairs[job]
+             lines.append(f"job {job}: reads {raw_r1} and {raw_r2}")
+             lines.append("  writes " + ", ".join(entry.name for entry in self.tile_files(job)))
++            if self.off_tile_files(job):
++                names = ", ".join(entry.name for entry in self.off_tile_files(job))
++                lines.append(f"  and the pairs that fit none of its tiles to {names}")
+         lines.append(f"links to raw files (unshared samples and other FASTQ files): {len(self.links)}")
+         lines.append(f"reports: {MANIFEST_NAME}, {LOGS_NAME}/ (run record, plan, one record per job); "
+               f"{MARKER_NAME} until the run finishes")
+@@ -262,8 +295,10 @@ class OutputFolder:
+ 
+     def _resume(self):
+         unfinished = [job for job in self.plan.jobs if job not in self.completed_jobs()]
+-        for job in unfinished:
+-            self._remove_tile_files(self.plan.tile_files(job), tmp=True, final=True)
++        # what the recorded plan listed too, so that files of a kind this run no longer writes are not left behind
++        written = itertools.chain(self._recorded_entries(), self.plan.written_entries)
++        leftovers = {(entry.kind, entry.name): entry for entry in written if entry.kind != LINK and entry.job in unfinished}
++        self._remove_tile_files(leftovers.values(), tmp=True, final=True)
+         os.makedirs(self.logs, exist_ok=True)
+         self._write_plan_record()
+         resumes = self._read_json(self.run_record).get("resumes", 0) + 1
+@@ -311,9 +346,9 @@ class OutputFolder:
+         self._write_text(self.run_record, json.dumps(record, indent=2, sort_keys=True) + "\n")
+ 
+     def commit_job(self, job):
+-        """Give a job's tile files their final names. Call this after the job has passed its checks, then write the
+-        job's record."""
+-        entries = self.plan.tile_files(job)
++        """Give a job's files their final names, the tile files and the off-tile files. Call this after the job has
++        passed its checks, then write the job's record."""
++        entries = self.plan.job_files(job)
+         missing = [entry.tmp_name for entry in entries if not os.path.isfile(self.path_of(entry.tmp_name))]
+         if missing:
+             raise OutputFolderError(f"job {job}: cannot commit, these files are missing: {', '.join(missing)}")
+@@ -323,9 +358,9 @@ class OutputFolder:
+     def mark_failed(self, job, reason, keep_tmp=False):
+         """Record that a job failed. The .tmp files go (unless keep_tmp), and so do any final-named files of the failing
+         job, which can exist if it failed part way through its renames. Jobs that completed are left alone."""
+-        self._remove_tile_files(self.plan.tile_files(job), tmp=False, final=True)
++        self._remove_tile_files(self.plan.job_files(job), tmp=False, final=True)
+         if not keep_tmp:
+-            self._remove_tile_files(self.plan.tile_entries, tmp=True, final=False)
++            self._remove_tile_files(self.plan.written_entries, tmp=True, final=False)
+         self.update_run_record(status="failed", failed_job=job, reason=reason, finished=_now(),
+                                jobs_complete=len(self.completed_jobs()), jobs_total=len(self.plan.jobs))
+         self._write_marker(failed_job=job, reason=reason)
+diff --git a/TileSeqDemux/report.py b/TileSeqDemux/report.py
+index 7cca02e..78b3ae6 100644
+--- a/TileSeqDemux/report.py
++++ b/TileSeqDemux/report.py
+@@ -37,6 +37,7 @@ from TileSeqDemux.rules import REPORTS, Rule, RuleSet
+ STRANDS = {False: "R1 forward strand only, R2 reverse strand only (as tileseq_mut without -rc)",
+            True: "both strands for both mates (--rc, as tileseq_mut -rc)"}
+ AMBIGUOUS_TEXT = {"drop": "dropped, written to no tile", "both": "written to every tile that takes them"}
++OFF_TILE_TEXT = {True: f"written to {naming.OFF_TILE_FOLDER}/", False: "counted, not written"}
+ UNASSIGNED_CATEGORIES = (classify.R1_UNMAPPED, classify.R2_UNMAPPED, classify.BOTH_UNMAPPED, classify.OFF_TILE,
+                          classify.AMBIGUOUS)
+ REGION_MEANING = {classify.MIXED: "the two mates lie in different places",
+@@ -110,6 +111,9 @@ class IntegrityChecker:
+         """Raise IntegrityError if the new files of a job, still under their .tmp names, are not as the job says."""
+         pairs = [FilePair(job, tile_files.final_names, result.tally["written"][tile], *count_pairs(*tile_files.tmp_paths))
+                  for tile, tile_files in files.tiles.items()]
++        if files.off_tile is not None:
++            expected = result.tally["categories"].get(classify.OFF_TILE, 0)
++            pairs.append(FilePair(job, files.off_tile.final_names, expected, *count_pairs(*files.off_tile.tmp_paths)))
+         problems = self._problems(pairs)
+         if problems:
+             raise IntegrityError(problems)
+@@ -128,8 +132,20 @@ class IntegrityChecker:
+             else:
+                 paths = [os.path.join(self._output_folder, name) for name in (r1, r2)]
+                 pairs.append(FilePair(job, (r1, r2), files[r1]["pairs"], *count_pairs(*paths)))
++        pairs += self._off_tile_pairs_of_record(job, record)
+         return pairs
+ 
++    def _off_tile_pairs_of_record(self, job, record):
++        """The FilePair of the job's off-tile files, listed in the record under a key of their own, or none."""
++        files = record.get("off_tile_files", {})
++        if not files:
++            return []
++        names = sorted(files)                       # the R1 file sorts before the R2 file
++        if len(names) != 2:
++            return [FilePair(job, tuple(names), 0, 0, "the record does not list exactly the R1 and the R2 file")]
++        paths = [os.path.join(self._output_folder, name) for name in names]
++        return [FilePair(job, tuple(names), files[names[0]]["pairs"], *count_pairs(*paths))]
++
+     @staticmethod
+     def _problems(pairs):
+         return list(itertools.chain.from_iterable(FILE_PAIR_RULES.check(pair).problems for pair in pairs))
+@@ -191,6 +207,7 @@ class Manifest:
+                     self._table("categories", ["job", "category", "pairs", "percent_of_job"], self._category_rows()),
+                     self._table("off_tile_regions", ["job", "region", "pairs", "percent_of_off_tile", "meaning"],
+                                 self._region_rows()),
++                    self._table("off_tile_files", self._off_tile_file_columns(), self._off_tile_file_rows()),
+                     self._table("links", ["name", "target"], [[entry.name, entry.target] for entry in self._plan.links])]
+         return "\n\n".join(sections) + "\n"
+ 
+@@ -232,6 +249,27 @@ class Manifest:
+                 rows.append(row + ([self._checksums[name] for name in names] if self._checksums is not None else []))
+         return rows
+ 
++    def _off_tile_file_columns(self):
++        columns = ["job", "r1_file", "r2_file", "pairs", "percent_of_job", "r1_bytes", "r2_bytes"]
++        return columns + (["r1_sha256", "r2_sha256"] if self._checksums is not None else [])
++
++    def _off_tile_file_rows(self):
++        """One row for each job that wrote its off-tile pairs: none when the run did not write them."""
++        rows = []
++        for job in self._plan.jobs:
++            record = self._records[job]
++            files = record.get("off_tile_files", {})
++            if not files:
++                continue
++            r1, r2 = sorted(files)
++            expected = record["tally"]["categories"].get(classify.OFF_TILE, 0)
++            if files[r1]["pairs"] != expected or files[r2]["pairs"] != expected:
++                raise ReportError(f"job {job}: its off-tile files hold {files[r1]['pairs']} and {files[r2]['pairs']} pairs, "
++                                  f"but the job counted {expected} off-tile pairs")
++            row = [job, r1, r2, expected, percent(expected, record["pairs_in"]), files[r1]["size"], files[r2]["size"]]
++            rows.append(row + ([self._checksums[r1], self._checksums[r2]] if self._checksums is not None else []))
++        return rows
++
+     def _job_rows(self):
+         rows = []
+         for job in self._plan.jobs:
+@@ -339,7 +377,8 @@ class RunFinisher:
+         """The SHA-256 of every file the records list, by name, or None when checksums were not asked for."""
+         if not self.checksums:
+             return None
+-        names = itertools.chain.from_iterable(record.get("files", {}) for record in records.values())
++        names = itertools.chain.from_iterable(itertools.chain(record.get("files", {}), record.get("off_tile_files", {}))
++                                              for record in records.values())
+         return {name: file_sha256(self.folder.path_of(name)) for name in names}
+ 
+     def _header(self, records, repository):
+@@ -350,7 +389,8 @@ class RunFinisher:
+                 ("bowtie2", first.get("fingerprint", {}).get("components", {}).get("bowtie2", UNKNOWN)),
+                 ("generated", _timestamp()), ("parameter sheet", self._sheet_path() or UNKNOWN),
+                 ("raw FASTQ folder", self.raw_folder), ("strands", STRANDS[self.settings.both_strands]),
+-                ("minimum coverage", cover), ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous])]
++                ("minimum coverage", cover), ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous]),
++                ("off-tile pairs", OFF_TILE_TEXT[self.plan.has_off_tile])]
+ 
+     def _run_record(self, records, repository, result):
+         totals = {name: sum(record["tally"][name] for record in records.values())
+diff --git a/prototypes/demux/README.md b/prototypes/demux/README.md
+index 31c588b..c740889 100644
+--- a/prototypes/demux/README.md
++++ b/prototypes/demux/README.md
+@@ -19,6 +19,7 @@ Tools and records from the development of `tileseq_demux` (tickets 1.2 to 1.6).
+ | `evidence/` | The scripts of ticket 1.2 that produced the evidence for the method: what each one is for and what it showed. See `evidence/README.md`. | nothing; kept as a record |
+ | `compare_with_intern.py` | Compares a whole-plate run with the first demultiplexer's per-tile files: for each sample the share of the old pairs the new output has, the pairs it adds, the pairs in two tiles of a group, and whether R2 agrees with R1. Read-only. | ticket 1.8; tests in `tests/test_demux_compare_with_intern.py` |
+ | `compare_with_intern.sbatch` | Runs it as a Slurm job with 8 workers, about half an hour for a plate. | ticket 1.8 |
++| `check_off_tile.py` | Checks the off-tile files of a finished run (one made with `--off-tile`) against the manifest, the tile files and the raw FASTQ files: the counts, that no pair is also in a tile file, and that every record is the raw one, in the raw order. Read-only. | ticket 1.8; tests in `tests/test_demux_check_off_tile.py` |
+ 
+ ## Running the acceptance
+ 
+diff --git a/prototypes/demux/check_off_tile.py b/prototypes/demux/check_off_tile.py
+new file mode 100644
+index 0000000..ed43d29
+--- /dev/null
++++ b/prototypes/demux/check_off_tile.py
+@@ -0,0 +1,182 @@
++"""Checks the off-tile files of a finished tileseq_demux run against the raw FASTQ files and the tile files (ticket 1.8).
++
++    python check_off_tile.py --output OUTPUT_FOLDER --raw RAW_FOLDER
++
++It trusts nothing but the files and the manifest. For every job that wrote off-tile files it checks that:
++
++  1. the R1 and the R2 file list the same read IDs in the same order, and as many pairs as the manifest says (the `pairs` of
++     `## off_tile_files`, which must also be the `off_tile` pairs of the job in `## categories`);
++  2. no pair of them is in a tile file of the same job: a pair is in the tile files or in the off-tile files, never in both;
++  3. every record is byte for byte the record of the raw files, and the pairs follow each other in the order of the raw
++     files.
++
++A job with no off-tile pair has two empty files, and is checked for that. The raw files are read once for each job that has
++off-tile pairs, so a whole sample takes about as long as it takes to read it. A run made with --no-off-tile has nothing to
++check.
++
++Exit codes: 0 every job passed, 1 a problem was found, or the folders cannot be read, with the reasons printed.
++Python standard library only.
++"""
++import argparse
++import gzip
++import json
++import os
++import sys
++
++
++SHOWN = 5       # how many differing pairs are named; the rest are counted
++
++
++class CheckError(Exception):
++    """The folders cannot be checked. The message says why."""
++
++
++def manifest_table(text, title):
++    """The rows of the `## title` table of a manifest, each a dict from column name to cell; none if it is not there."""
++    lines = text.splitlines()
++    if f"## {title}" not in lines:
++        return []
++    rows, header = [], None
++    for line in lines[lines.index(f"## {title}") + 1:]:
++        if line.startswith("## "):
++            break
++        if not line.strip():
++            continue
++        if header is None:
++            header = line.split("\t")
++        else:
++            rows.append(dict(zip(header, line.split("\t"))))
++    return rows
++
++
++def read_records(path):
++    """Yield (read ID, the four lines as bytes) for every record of a gzipped FASTQ file."""
++    try:
++        with gzip.open(path, "rb") as handle:
++            while True:
++                lines = [handle.readline() for _ in range(4)]
++                if not lines[0]:
++                    return
++                if not lines[3]:
++                    raise CheckError(f"{path}: a record is cut off")
++                yield lines[0][1:].split(None, 1)[0], b"".join(lines)
++    except (EOFError, OSError) as error:
++        raise CheckError(f"{path}: cannot be read ({error})") from error
++
++
++def load(output):
++    """(manifest tables, raw pairs of the plan) of the output folder."""
++    manifest = os.path.join(output, "demux_manifest.tsv")
++    plan = os.path.join(output, "demux_logs", "output_plan.json")
++    try:
++        with open(manifest, encoding="utf-8") as handle:
++            text = handle.read()
++        with open(plan, encoding="utf-8") as handle:
++            raw_pairs = json.load(handle)["raw_pairs"]
++    except (OSError, ValueError, KeyError) as error:
++        raise CheckError(f"{output} is not a finished tileseq_demux run ({error})") from error
++    tables = {title: manifest_table(text, title) for title in ("samples", "categories", "off_tile_files")}
++    return tables, raw_pairs
++
++
++def check_job(job, row, tables, raw_pair, output, raw):
++    """(number of off-tile pairs, problems) for one job."""
++    problems = []
++    names = (row["r1_file"], row["r2_file"])
++    first = list(read_records(os.path.join(output, names[0])))
++    second = list(read_records(os.path.join(output, names[1])))
++    expected = int(row["pairs"])
++    category = next((int(each["pairs"]) for each in tables["categories"]
++                     if each["job"] == job and each["category"] == "off_tile"), None)
++    if category is not None and category != expected:
++        problems.append(f"job {job}: the manifest lists {expected} off-tile pairs in `off_tile_files`, "
++                        f"but {category} in `categories`")
++    for name, records in zip(names, (first, second)):
++        if len(records) != expected:
++            problems.append(f"job {job}: {name} holds {len(records)} pairs, the manifest says {expected}")
++    if [read_id for read_id, _ in first] != [read_id for read_id, _ in second]:
++        problems.append(f"job {job}: {names[0]} and {names[1]} do not list the same read IDs in the same order")
++        return len(first), problems
++    problems += _in_a_tile_file(job, {read_id for read_id, _ in first}, tables, output)
++    if first:
++        problems += _against_raw(job, first, second, [os.path.join(raw, name) for name in raw_pair])
++    return len(first), problems
++
++
++def _in_a_tile_file(job, off_tile_ids, tables, output):
++    """Problems for off-tile pairs that are also in an R1 tile file of the job."""
++    problems = []
++    for row in tables["samples"]:
++        if row["job"] != job:
++            continue
++        shared = sum(1 for read_id, _ in read_records(os.path.join(output, row["r1_file"])) if read_id in off_tile_ids)
++        if shared:
++            problems.append(f"job {job}: {shared} off-tile pairs are also in {row['r1_file']}")
++    return problems
++
++
++def _against_raw(job, first, second, raw_paths):
++    """Problems for off-tile pairs that are listed twice, that are not in the raw files, that differ from the raw record
++    or that are not in the order of the raw files. Each pair is looked up on its own, so a bad pair does not hide the others."""
++    wanted = {read_id for read_id, _ in first}
++    found = {}                      # read ID -> (position in the raw files, raw R1 record, raw R2 record)
++    for position, ((read_id, raw_first), (_, raw_second)) in enumerate(zip(read_records(raw_paths[0]),
++                                                                          read_records(raw_paths[1]))):
++        if read_id in wanted and read_id not in found:
++            found[read_id] = (position, raw_first, raw_second)
++            if len(found) == len(wanted):
++                break
++    problems = []
++    if len(wanted) != len(first):
++        problems.append(f"job {job}: {len(first) - len(wanted)} off-tile pairs are listed more than once")
++    if len(found) != len(wanted):
++        problems.append(f"job {job}: {len(wanted) - len(found)} off-tile pairs are not in the raw files")
++    differing = [read_id for (read_id, record_first), (_, record_second) in zip(first, second)
++                 if read_id in found and (found[read_id][1], found[read_id][2]) != (record_first, record_second)]
++    for read_id in differing[:SHOWN]:
++        problems.append(f"job {job}: the off-tile pair {read_id.decode(errors='replace')} differs from the raw record")
++    if len(differing) > SHOWN:
++        problems.append(f"job {job}: and {len(differing) - SHOWN} more off-tile pairs differ from the raw records")
++    positions = [found[read_id][0] for read_id, _ in first if read_id in found]
++    if positions != sorted(positions):
++        problems.append(f"job {job}: the off-tile pairs are not in the order of the raw files")
++    return problems
++
++
++def run(output, raw):
++    """(lines to print, number of problems, number of jobs checked)."""
++    tables, raw_pairs = load(output)
++    if not tables["off_tile_files"]:
++        return ["this run wrote no off-tile files (it was made with --no-off-tile), so there is nothing to check"], 0, 0
++    lines, total_problems = [], 0
++    for row in tables["off_tile_files"]:
++        job = row["job"]
++        pairs, problems = check_job(job, row, tables, raw_pairs[job], output, raw)
++        total_problems += len(problems)
++        verdict = "PASS" if not problems else f"{len(problems)} problem(s)"
++        lines.append(f"job {job}: {pairs:,} off-tile pairs: {verdict}")
++        lines += [f"  - {problem}" for problem in problems]
++    return lines, total_problems, len(tables["off_tile_files"])
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description="Check the off-tile files of a finished tileseq_demux run.")
++    parser.add_argument("--output", required=True, help="the output folder of the run")
++    parser.add_argument("--raw", required=True, help="the raw FASTQ folder the run read")
++    args = parser.parse_args(argv)
++    try:
++        lines, problems, checked = run(args.output, args.raw)
++    except (CheckError, OSError) as error:
++        print(str(error), file=sys.stderr)
++        return 1
++    print("\n".join(lines))
++    if problems:
++        print(f"\nFAIL: {problems} problem(s) in {checked} job(s)")
++        return 1
++    if checked:
++        print(f"\nPASS: {checked} job(s) checked")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/test_demux_check_off_tile.py b/tests/test_demux_check_off_tile.py
+new file mode 100644
+index 0000000..64cc579
+--- /dev/null
++++ b/tests/test_demux_check_off_tile.py
+@@ -0,0 +1,258 @@
++# These tests were generated with Claude (Anthropic) and then reviewed, edited and run by the maintainers.
++"""
++Tests for check_off_tile.py (ticket 1.8), the script in prototypes/demux/ that checks the off-tile files of a finished run
++against the manifest, the tile files and the raw FASTQ files. Each test runs the command on the stand-in for bowtie2 and
++then, mostly, damages the output in one way that the script has to find. In these runs job 97 has two off-tile pairs ("off"
++and "off2"), so that the order of the pairs can be tested, and job 98 has none.
++
++Run with:  python -m pytest tests/test_demux_check_off_tile.py -v     (from the repository root)
++Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
++"""
++import contextlib
++import gzip
++import io
++import os
++import tempfile
++import unittest
++
++from prototype_tools import load_tool
++from standin_aligner import JOB_97_CASES, write_fastq_pair
++from test_demux_cli import CliTestCase
++
++TOOL = load_tool("check_off_tile")
++OFF_R1 = os.path.join("off_tile", "97_S97_off_tile_R1_001.fastq.gz")
++OFF_R2 = os.path.join("off_tile", "97_S97_off_tile_R2_001.fastq.gz")
++JOB_98_R1 = os.path.join("off_tile", "98_S98_off_tile_R1_001.fastq.gz")
++
++
++def records(path):
++    """The records of a gzipped FASTQ file, each as its four lines in one string."""
++    with gzip.open(path, "rt") as handle:
++        lines = handle.read().splitlines(keepends=True)
++    return ["".join(lines[start:start + 4]) for start in range(0, len(lines), 4)]
++
++
++def write_records(path, items):
++    with gzip.open(path, "wt") as handle:
++        handle.write("".join(items))
++
++
++class CheckOffTileTestCase(CliTestCase):
++    def setUp(self):
++        super().setUp()
++        write_fastq_pair(self.raw, "97", JOB_97_CASES + [("off2", (481, 60), (481, 60))])
++
++    def run_and_check(self, *extra):
++        self.assertEqual(self.run_command(*extra)[0], 0)
++        return self.check()
++
++    def generate(self, *extra):
++        """Run the command with --off-tile, which writes the files that these tests are about."""
++        self.assertEqual(self.run_command("--off-tile", *extra)[0], 0)
++
++    def check(self, raw=None, output=None):
++        shown, errors = io.StringIO(), io.StringIO()
++        with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
++            code = TOOL.main(["--output", output or self.out, "--raw", raw or self.raw])
++        return code, shown.getvalue(), errors.getvalue()
++
++    def edit(self, name, change):
++        """Rewrite an output file with `change` applied to the list of its records."""
++        path = self.path(name)
++        write_records(path, change(records(path)))
++
++    def edit_both(self, change):
++        self.edit(OFF_R1, change)
++        self.edit(OFF_R2, change)
++
++    def raw_record(self, mate, label):
++        path = os.path.join(self.raw, f"97_S97_R{mate}_001.fastq.gz")
++        return next(record for record in records(path) if record.startswith(f"@{label}__"))
++
++    def change_manifest(self, old, new):
++        path = self.path("demux_manifest.tsv")
++        with open(path) as handle:
++            text = handle.read()
++        self.assertEqual(text.count(old), 1, old)
++        with open(path, "w") as handle:
++            handle.write(text.replace(old, new))
++
++
++class GoodRunTests(CheckOffTileTestCase):
++    def test_a_good_run_passes_and_says_how_many_pairs_each_job_has(self):
++        code, shown, errors = self.run_and_check("--off-tile")
++        self.assertEqual((code, errors), (0, ""))
++        self.assertIn("job 97: 2 off-tile pairs: PASS", shown)
++        self.assertIn("job 98: 0 off-tile pairs: PASS", shown)
++        self.assertIn("PASS: 2 job(s) checked", shown)
++
++    def test_a_run_made_without_the_option_has_nothing_to_check(self):
++        code, shown, _ = self.run_and_check()
++        self.assertEqual(code, 0)
++        self.assertIn("nothing to check", shown)
++        self.assertNotIn("PASS:", shown)
++
++    def test_the_stand_in_run_has_the_two_off_tile_pairs_that_the_tests_rely_on(self):
++        self.generate()
++        self.assertEqual([record.split("__")[0] for record in records(self.path(OFF_R1))], ["@off", "@off2"])
++
++
++class DamageTests(CheckOffTileTestCase):
++    def test_fewer_pairs_than_the_manifest_says_are_found(self):
++        self.generate()
++        self.edit_both(lambda items: items[:1])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("holds 1 pairs, the manifest says 2", shown)
++        self.assertIn("FAIL", shown)
++
++    def test_a_pair_in_a_job_that_has_none_is_found(self):
++        self.generate()
++        self.edit(JOB_98_R1, lambda items: [self.raw_record(1, "off")])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("job 98", shown)
++        self.assertIn("holds 1 pairs, the manifest says 0", shown)
++
++    def test_r1_and_r2_that_do_not_list_the_same_ids_are_found(self):
++        self.generate()
++        self.edit(OFF_R2, lambda items: [items[0], self.raw_record(2, "t1a")])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("do not list the same read IDs in the same order", shown)
++
++    def test_a_pair_that_is_also_in_a_tile_file_is_found(self):
++        self.generate()
++        self.edit(OFF_R1, lambda items: [items[0], self.raw_record(1, "t1a")])
++        self.edit(OFF_R2, lambda items: [items[0], self.raw_record(2, "t1a")])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("1 off-tile pairs are also in 97_S97_R1_001.fastq.gz", shown)
++
++    def test_a_pair_that_is_also_in_the_tile_file_of_the_second_sample_is_found(self):
++        self.generate()
++        self.edit(OFF_R1, lambda items: [items[0], self.raw_record(1, "t12a")])
++        self.edit(OFF_R2, lambda items: [items[0], self.raw_record(2, "t12a")])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("1 off-tile pairs are also in 193_S193_R1_001.fastq.gz", shown)
++        self.assertNotIn("also in 97_S97_R1_001.fastq.gz", shown)
++
++    def test_a_record_of_r2_that_differs_from_the_raw_one_is_found(self):
++        self.generate()
++        self.edit(OFF_R2, lambda items: [items[0].replace("ACGT", "TTTT", 1), items[1]])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertRegex(shown, r"the off-tile pair off__\S+ differs from the raw record")
++
++    def test_a_record_that_differs_from_the_raw_one_is_found(self):
++        self.generate()
++        self.edit(OFF_R1, lambda items: [items[0].replace("ACGT", "TTTT", 1), items[1]])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertRegex(shown, r"the off-tile pair off__\S+ differs from the raw record")
++        self.assertNotIn("not in the raw files", shown)
++
++    def test_a_pair_that_is_not_in_the_raw_files_is_found(self):
++        self.generate()
++        for mate, name in ((1, OFF_R1), (2, OFF_R2)):
++            self.edit(name, lambda items: [items[0].replace("@off__", "@zzz__", 1), items[1]])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("job 97: 1 off-tile pairs are not in the raw files", shown)
++        self.assertNotIn("differs", shown)                     # the other pair is still looked up and found right
++
++    def test_pairs_in_another_order_than_the_raw_files_are_found(self):
++        self.generate()
++        self.edit_both(lambda items: list(reversed(items)))
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("job 97: the off-tile pairs are not in the order of the raw files", shown)
++        self.assertNotIn("not in the raw files", shown)
++
++    def test_a_pair_listed_twice_is_found(self):
++        self.generate()
++        self.edit_both(lambda items: [items[0], items[0]])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("job 97: 1 off-tile pairs are listed more than once", shown)
++
++    def test_a_missing_pair_does_not_make_the_pairs_after_it_look_missing(self):
++        self.generate()
++        for name in (OFF_R1, OFF_R2):
++            self.edit(name, lambda items: [items[0].replace("@off__", "@zzz__", 1), items[1]])
++        _, shown, _ = self.check()
++        self.assertIn("1 off-tile pairs are not in the raw files", shown)
++        self.assertNotIn("2 off-tile pairs are not in the raw files", shown)
++
++    def test_only_a_few_differing_pairs_are_named_and_the_rest_are_counted(self):
++        self.generate()
++        write_fastq_pair(self.raw, "97", JOB_97_CASES + [(f"off{number}", (481, 60), (481, 60)) for number in range(8)])
++        self.generate("--force")
++        self.edit(OFF_R1, lambda items: [item.replace("ACGT", "TTTT", 1) for item in items])
++        _, shown, _ = self.check()
++        self.assertEqual(shown.count("differs from the raw record"), TOOL.SHOWN)
++        self.assertIn("and 4 more off-tile pairs differ from the raw records", shown)
++
++    def test_a_manifest_whose_two_tables_disagree_is_found(self):
++        self.generate()
++        self.change_manifest("97\toff_tile\t2\t", "97\toff_tile\t5\t")
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("lists 2 off-tile pairs in `off_tile_files`, but 5 in `categories`", shown)
++
++    def test_every_problem_is_reported_and_the_other_job_is_still_checked(self):
++        self.generate()
++        self.edit_both(lambda items: items[:1])
++        self.edit(JOB_98_R1, lambda items: [self.raw_record(1, "off")])
++        code, shown, _ = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("job 97: 1 off-tile pairs: 2 problem(s)", shown)             # R1 and R2 each hold 1 pair, not 2
++        self.assertRegex(shown, r"job 98: 1 off-tile pairs: \d problem\(s\)")
++        self.assertRegex(shown, r"FAIL: \d+ problem\(s\) in 2 job\(s\)")
++
++
++class UnusableInputTests(CheckOffTileTestCase):
++    def test_a_missing_off_tile_file_is_an_error_and_not_a_traceback(self):
++        self.generate()
++        os.remove(self.path(OFF_R1))
++        code, _, errors = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn("cannot be read", errors)
++
++    def test_a_cut_off_file_is_an_error(self):
++        self.generate()
++        with open(self.path(OFF_R1), "rb") as handle:
++            data = handle.read()
++        with open(self.path(OFF_R1), "wb") as handle:
++            handle.write(data[:len(data) // 2])
++        code, _, errors = self.check()
++        self.assertEqual(code, 1)
++        self.assertIn(OFF_R1, errors)
++
++    def test_a_raw_folder_without_the_files_is_an_error(self):
++        self.generate()
++        with tempfile.TemporaryDirectory() as empty:
++            code, _, errors = self.check(raw=empty)
++        self.assertEqual(code, 1)
++        self.assertIn("cannot be read", errors)
++
++    def test_a_folder_that_is_not_a_finished_run_is_refused(self):
++        with tempfile.TemporaryDirectory() as empty:
++            code, _, errors = self.check(output=empty)
++        self.assertEqual(code, 1)
++        self.assertIn("is not a finished tileseq_demux run", errors)
++
++    def test_a_table_that_is_not_there_has_no_rows(self):
++        self.assertEqual(TOOL.manifest_table("## jobs\njob\n97\n", "off_tile_files"), [])
++
++    def test_nothing_is_written_to_the_output_or_the_raw_folder(self):
++        self.generate()
++        listing = lambda folder: sorted((root, sorted(names)) for root, _, names in os.walk(folder))
++        before = (listing(self.out), listing(self.raw))
++        self.check()
++        self.assertEqual((listing(self.out), listing(self.raw)), before)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_demux_jobs.py b/tests/test_demux_jobs.py
+index 4e4b934..79b4d1e 100644
+--- a/tests/test_demux_jobs.py
++++ b/tests/test_demux_jobs.py
+@@ -211,7 +211,8 @@ class NormalRunTests(RunTestCase):
+         manager, _ = self.run_new()
+         record = manager.folder._read_json(manager.folder.run_record)
+         self.assertEqual(record["bowtie2"], "bowtie2-align-s version 2.5.1-standin")
+-        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "both_strands": False})
++        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "both_strands": False,
++                                              "off_tile": False})
+ 
+     def test_a_progress_line_is_logged_at_the_check_interval(self):
+         with mock.patch.object(J.DemuxJob, "CHECK_EVERY", 3):
+diff --git a/tests/test_demux_off_tile.py b/tests/test_demux_off_tile.py
+new file mode 100644
+index 0000000..0ed76c6
+--- /dev/null
++++ b/tests/test_demux_off_tile.py
+@@ -0,0 +1,474 @@
++# These tests were generated with Claude (Anthropic) and then reviewed, edited and run by the maintainers.
++"""
++Tests for the off-tile output (ticket 1.8): the pairs for which both mates aligned to the gene but that pass no tile's test
++are written, when --off-tile is given, to an R1 and an R2 file for each index group, in the folder off_tile/ of the
++output.
++
++They cover the plan (names, kinds, the dry run), a run through the job manager (what is written, that the tile files are not
++changed by it, what a failed job leaves and what --resume and --force do with the files) and the whole command (the manifest
++table, the checksums, the header line). They use the stand-in for bowtie2 (standin_aligner.py): in its cases, job 97 has one
++off-tile pair, called "off", and job 98 has none.
++
++Run with:  python -m pytest tests/test_demux_off_tile.py -v     (from the repository root)
++Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
++"""
++import gzip
++import hashlib
++import os
++import shutil
++import unittest
++from dataclasses import replace
++from types import SimpleNamespace
++from unittest import mock
++
++from TileSeqDemux import jobs as J
++from TileSeqDemux import naming
++from TileSeqDemux import output as O
++from TileSeqDemux import report as R
++from TileSeqDemux.classify import Assignment, OFF_TILE, Tally
++from TileSeqDemux.fastq import FastqPairReader, ReadPair, TileOutputs
++from TileSeqDemux.sheet import SheetReader
++from test_demux_cli import CliTestCase
++from test_demux_jobs import FILES_97, FILES_98, RunTestCase, failing_for
++from test_demux_report import damage_in_the_middle
++from test_demux_sheet import make_sheet
++
++def basenames(names):
++    """The sorted file names without their folder."""
++    return sorted(os.path.basename(name) for name in names)
++
++
++OFF_97 = [os.path.join("off_tile", f"97_S97_off_tile_R{mate}_001.fastq.gz") for mate in (1, 2)]
++OFF_98 = [os.path.join("off_tile", f"98_S98_off_tile_R{mate}_001.fastq.gz") for mate in (1, 2)]
++RAW_NAMES = ["97_S97_R1_001.fastq.gz", "97_S97_R2_001.fastq.gz", "98_S98_R1_001.fastq.gz", "98_S98_R2_001.fastq.gz"]
++
++
++def records(path):
++    """The records of a gzipped FASTQ file, each as its four lines in one string."""
++    with gzip.open(path, "rt") as handle:
++        lines = handle.read().splitlines(keepends=True)
++    return ["".join(lines[start:start + 4]) for start in range(0, len(lines), 4)]
++
++
++def sha256(path):
++    with open(path, "rb") as handle:
++        return hashlib.sha256(handle.read()).hexdigest()
++
++
++def table_of(manifest_text, title):
++    """The rows of a manifest table as dicts."""
++    block = manifest_text.split(f"## {title}\n", 1)[1].split("\n\n", 1)[0].splitlines()
++    return [dict(zip(block[0].split("\t"), line.split("\t"))) for line in block[1:]]
++
++
++class PlanTests(unittest.TestCase):
++    def setUp(self):
++        self.sheet = SheetReader().parse(make_sheet())
++
++    def plan(self, **keywords):
++        return O.OutputPlan.build(self.sheet, "/data/raw", RAW_NAMES, **keywords)
++
++    def test_a_plan_has_no_off_tile_files_unless_they_are_asked_for(self):
++        plan = self.plan()
++        self.assertEqual((plan.has_off_tile, plan.off_tile_entries, plan.off_tile_files("97")), (False, (), ()))
++
++    def test_every_job_gets_an_r1_and_an_r2_off_tile_file_named_after_its_shared_sample(self):
++        plan = self.plan(off_tile=True)
++        self.assertTrue(plan.has_off_tile)
++        self.assertEqual([entry.name for entry in plan.off_tile_files("97")], OFF_97)
++        self.assertEqual([entry.name for entry in plan.off_tile_files("98")], OFF_98)
++        self.assertEqual({entry.kind for entry in plan.off_tile_entries}, {O.OFF_TILE_FILE})
++        self.assertEqual({entry.job for entry in plan.off_tile_files("97")}, {"97"})
++
++    def test_the_files_are_in_a_folder_of_their_own_so_that_tileseq_mut_does_not_see_them(self):
++        for entry in self.plan(off_tile=True).off_tile_entries:
++            self.assertEqual(os.path.dirname(entry.name), naming.OFF_TILE_FOLDER)
++        self.assertEqual(naming.off_tile_file_name("97", 1), OFF_97[0])
++
++    def test_the_tile_files_and_the_links_are_the_same_with_or_without_them(self):
++        with_files, without = self.plan(off_tile=True), self.plan()
++        self.assertEqual(with_files.tile_entries, without.tile_entries)
++        self.assertEqual(with_files.links, without.links)
++        self.assertEqual((with_files.jobs, with_files.raw_pairs), (without.jobs, without.raw_pairs))
++
++    def test_the_files_of_a_job_are_its_tile_files_and_then_its_off_tile_files(self):
++        plan = self.plan(off_tile=True)
++        self.assertEqual([entry.name for entry in plan.job_files("97")],
++                         [entry.name for entry in plan.tile_files("97")] + OFF_97)
++        self.assertEqual(plan.written_entries, plan.tile_entries + plan.off_tile_entries)
++
++    def test_an_off_tile_file_has_a_tmp_name_while_it_is_written(self):
++        entry = self.plan(off_tile=True).off_tile_files("97")[0]
++        self.assertEqual(entry.tmp_name, OFF_97[0] + ".tmp")
++
++    def test_the_dry_run_says_where_the_off_tile_pairs_go(self):
++        shown = self.plan(off_tile=True).describe()
++        self.assertIn(f"  and the pairs that fit none of its tiles to {OFF_97[0]}, {OFF_97[1]}", shown)
++        self.assertFalse([line for line in self.plan().describe() if "fit none" in line])
++
++    def test_the_plan_survives_being_written_and_read_back(self):
++        plan = self.plan(off_tile=True)
++        again = O.OutputPlan.from_dict(plan.to_dict())
++        self.assertEqual(again.entries, plan.entries)
++        self.assertTrue(again.has_off_tile)
++
++
++class OffTileRunTestCase(RunTestCase):
++    """Runs of the job manager whose plan has the off-tile files, unless it is told not to."""
++
++    def manager(self, sheet=None, settings=None, check=None, code_state=None, off_tile=True):
++        sheet = sheet or self.sheet
++        plan = O.OutputPlan.build(sheet, self.raw, sorted(os.listdir(self.raw)), off_tile=off_tile)
++        return J.DemuxJobManager(sheet, plan, O.OutputFolder(self.out, plan), self.raw, settings or self.settings, check,
++                                 code_state=code_state)
++
++    def off_tile_folder(self):
++        return sorted(os.listdir(self.path("off_tile")))
++
++    def final_bytes(self, names):
++        return {name: open(self.path(name), "rb").read() for name in names}
++
++
++class JobTests(OffTileRunTestCase):
++    def test_the_pair_that_fits_no_tile_is_in_the_off_tile_files_of_its_job(self):
++        self.run_new()
++        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
++        self.assertEqual(self.read_names(self.path(OFF_97[1])), ["off"])
++
++    def test_a_job_with_no_such_pair_still_has_its_two_files_and_they_are_empty(self):
++        self.run_new()
++        for name in OFF_98:
++            self.assertEqual(records(self.path(name)), [])
++
++    def test_the_records_are_those_of_the_raw_files_byte_for_byte(self):
++        self.run_new()
++        for mate, name in enumerate(OFF_97, 1):
++            raw = records(os.path.join(self.raw, f"97_S97_R{mate}_001.fastq.gz"))
++            self.assertEqual(records(self.path(name)), [record for record in raw if record.startswith("@off__")])
++
++    def test_only_the_off_tile_category_is_written_to_them(self):
++        self.run_new()
++        # job 97 has unmapped pairs as well, and they are not in it
++        self.assertEqual(len(records(self.path(OFF_97[0]))), 1)
++
++    def test_the_tile_files_are_the_same_bytes_with_and_without_the_off_tile_files(self):
++        self.run_new()
++        with_files = self.final_bytes(FILES_97 + FILES_98)
++        shutil.rmtree(self.out)
++        self.run_new(off_tile=False)
++        self.assertEqual(self.final_bytes(FILES_97 + FILES_98), with_files)
++        self.assertFalse(os.path.exists(self.path("off_tile")))
++
++    def test_the_folder_has_no_tmp_file_left_and_the_off_tile_folder_holds_exactly_the_four_files(self):
++        self.run_new()
++        self.assertEqual(self.off_tile_folder(), basenames(OFF_97 + OFF_98))
++
++    def test_the_job_record_lists_them_apart_from_the_tile_files(self):
++        manager, _ = self.run_new()
++        record = manager.folder.read_job_record("97")
++        self.assertEqual(sorted(record["off_tile_files"]), OFF_97)
++        self.assertEqual({info["pairs"] for info in record["off_tile_files"].values()}, {1})
++        self.assertEqual(record["off_tile_files"][OFF_97[0]]["size"], os.path.getsize(self.path(OFF_97[0])))
++        self.assertEqual(sorted(record["files"]), sorted(FILES_97))
++        self.assertEqual(manager.folder.read_job_record("98")["off_tile_files"][OFF_98[0]]["pairs"], 0)
++
++    def test_a_job_without_the_files_records_none(self):
++        manager, _ = self.run_new(off_tile=False)
++        self.assertEqual(manager.folder.read_job_record("97")["off_tile_files"], {})
++
++    def test_the_run_record_and_the_fingerprint_say_whether_they_were_written(self):
++        manager, _ = self.run_new()
++        self.assertTrue(manager.folder.read_run_record()["settings"]["off_tile"])
++        self.assertTrue(manager.folder.read_job_record("97")["fingerprint"]["components"]["off_tile"])
++        shutil.rmtree(self.out)
++        manager, _ = self.run_new(off_tile=False)
++        self.assertFalse(manager.folder.read_job_record("97")["fingerprint"]["components"]["off_tile"])
++
++    def test_the_fingerprint_depends_on_it(self):
++        group = self.sheet.groups[0]
++        inputs = {"R1": ["a", 1], "R2": ["b", 1]}
++        on = J.job_fingerprint(self.sheet, group, inputs, self.settings, "bowtie2 2.5.5", off_tile=True)
++        off = J.job_fingerprint(self.sheet, group, inputs, self.settings, "bowtie2 2.5.5")
++        self.assertNotEqual(on["digest"], off["digest"])
++        self.assertEqual(J.describe_differences(off["components"], on["components"]), ["off_tile was false, now true"])
++
++    def test_a_count_that_disagrees_with_the_tally_is_a_failed_job(self):
++        tally = Tally(["1", "12"])
++        tally.add(Assignment(OFF_TILE))
++        tally.add(Assignment(OFF_TILE))
++        J.DemuxJob._check_counts(tally, SimpleNamespace(counts={"1": 0, "12": 0, OFF_TILE: 2}))
++        with self.assertRaisesRegex(J.JobCheckError, "do not agree"):
++            J.DemuxJob._check_counts(tally, SimpleNamespace(counts={"1": 0, "12": 0, OFF_TILE: 1}))
++
++    def test_without_the_files_the_tally_alone_is_checked_as_before(self):
++        tally = Tally(["1", "12"])
++        tally.add(Assignment(OFF_TILE))
++        J.DemuxJob._check_counts(tally, SimpleNamespace(counts={"1": 0, "12": 0}))
++
++
++class FailureAndResumeTests(OffTileRunTestCase):
++    def test_a_failed_job_leaves_no_tmp_file_and_no_final_off_tile_file_of_its_own(self):
++        self.failed_run("98")
++        self.assertEqual(self.off_tile_folder(), basenames(OFF_97))
++
++    def test_the_finished_job_keeps_its_off_tile_files(self):
++        self.failed_run("98")
++        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
++
++    def test_keep_tmp_keeps_the_tmp_files_of_the_failed_job_including_its_off_tile_files(self):
++        manager = self.manager(settings=replace(self.settings, keep_tmp=True), check=failing_for("98"))
++        with self.assertRaises(J.JobFailed):
++            manager.run(O.RunMode.NEW)
++        self.assertEqual(self.off_tile_folder(), basenames(OFF_97) + basenames(name + ".tmp" for name in OFF_98))
++
++    def test_resume_writes_the_off_tile_files_of_the_job_that_was_left_and_not_those_of_the_finished_one(self):
++        self.failed_run("98")
++        before = self.final_bytes(OFF_97)
++        manager, result = self.resume()
++        self.assertEqual([item.job for item in result.results], ["98"])
++        self.assertEqual(self.final_bytes(OFF_97), before)
++        self.assertEqual(self.off_tile_folder(), basenames(OFF_97 + OFF_98))
++
++    def test_resume_removes_the_stray_off_tile_files_that_a_killed_run_leaves_for_an_unfinished_job(self):
++        self.failed_run("98")
++        stray_tmp, stray_final = self.path(OFF_98[0] + ".tmp"), self.path(OFF_98[1])
++        for path in (stray_tmp, stray_final):
++            with open(path, "wb") as handle:
++                handle.write(b"half a file")
++        self.resume()
++        self.assertEqual(self.off_tile_folder(), basenames(OFF_97 + OFF_98))
++        self.assertEqual([records(self.path(name)) for name in OFF_98], [[], []])
++
++    def test_resume_without_the_files_removes_the_leftovers_of_an_unfinished_job(self):
++        self.failed_run("97")                                         # the first job fails, so no job is finished
++        stray = self.path(OFF_97[0] + ".tmp")
++        with open(stray, "wb") as handle:
++            handle.write(b"half a file")
++        self.resume(off_tile=False)
++        self.assertFalse(os.path.exists(stray))
++        self.assertEqual(self.off_tile_folder(), [])
++
++    def test_a_failure_part_way_through_the_renames_leaves_no_final_file_of_that_job(self):
++        real_replace = os.replace
++
++        def replace(source, target):
++            if str(target).endswith(os.path.basename(OFF_97[1])):      # the last file of job 97 to get its name
++                raise OSError("no space left on device")
++            return real_replace(source, target)
++
++        manager = self.manager()
++        with mock.patch.object(O.os, "replace", side_effect=replace), self.assertRaises(J.JobFailed):
++            manager.run(O.RunMode.NEW)
++        leftovers = [name for name in FILES_97 + OFF_97 if os.path.exists(self.path(name))]
++        self.assertEqual(leftovers, [])              # not even the file that was renamed before the failure
++        self.assertEqual(self.off_tile_folder(), [])
++
++    def test_resume_is_refused_if_the_run_would_no_longer_write_them(self):
++        self.failed_run("98")
++        with self.assertRaises(J.ResumeRefused) as caught:
++            self.resume(off_tile=False)
++        self.assertIn("job 97: off_tile was true, now false", str(caught.exception))
++
++    def test_resume_is_refused_if_a_finished_job_has_lost_an_off_tile_file(self):
++        self.failed_run("98")
++        os.remove(self.path(OFF_97[0]))
++        with self.assertRaises(J.ResumeRefused) as caught:
++            self.resume()
++        self.assertIn(f"job 97: {OFF_97[0]} is missing", str(caught.exception))
++
++    def test_resume_is_refused_if_an_off_tile_file_of_a_finished_job_has_changed_size(self):
++        self.failed_run("98")
++        with open(self.path(OFF_97[1]), "ab") as handle:
++            handle.write(b"x")
++        with self.assertRaisesRegex(J.ResumeRefused, "has .* bytes, not the .* recorded"):
++            self.resume()
++
++    def test_force_without_the_off_tile_files_removes_those_of_the_earlier_run(self):
++        self.run_new()
++        manager = self.manager(off_tile=False)
++        manager.run(O.RunMode.FORCE)
++        self.assertEqual(self.off_tile_folder(), [])
++
++    def test_force_with_them_writes_them_again(self):
++        self.run_new(off_tile=False)
++        self.manager().run(O.RunMode.FORCE)
++        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
++
++
++class IntegrityTests(OffTileRunTestCase):
++    def write_pairs(self, directory, name, count):
++        r1, r2 = (os.path.join(directory, f"{name}_R{mate}.fastq.gz") for mate in (1, 2))
++        with TileOutputs({"x": (r1, r2)}) as outputs:
++            for number in range(count):
++                record = f"@read{number} 1\nACGT\n+\nIIII\n".encode()
++                outputs.write("x", ReadPair(f"read{number}".encode(), record, record))
++        return r1, r2
++
++    def job_files(self, tmp_paths):
++        names = ("off_tile/x_R1.fastq.gz", "off_tile/x_R2.fastq.gz")
++        return SimpleNamespace(tiles={}, off_tile=SimpleNamespace(final_names=names, tmp_paths=tmp_paths))
++
++    def result(self, off_tile_pairs):
++        return SimpleNamespace(tally={"written": {}, "categories": {"off_tile": off_tile_pairs}})
++
++    def test_new_off_tile_files_with_the_right_count_pass(self):
++        paths = self.write_pairs(self.root, "good", 3)
++        R.IntegrityChecker(self.root).check_job("97", self.job_files(paths), self.result(3))
++
++    def test_a_count_that_disagrees_with_the_job_is_refused_and_names_the_files(self):
++        paths = self.write_pairs(self.root, "short", 2)
++        with self.assertRaises(R.IntegrityError) as caught:
++            R.IntegrityChecker(self.root).check_job("97", self.job_files(paths), self.result(3))
++        self.assertIn("off_tile/x_R1.fastq.gz and off_tile/x_R2.fastq.gz hold 2 pairs, but the job wrote 3",
++                      str(caught.exception))
++
++    def test_a_damaged_new_off_tile_file_is_refused(self):
++        paths = self.write_pairs(self.root, "damaged", 5)
++        damage_in_the_middle(paths[0])
++        with self.assertRaisesRegex(R.IntegrityError, "cannot be read as a pair of FASTQ files"):
++            R.IntegrityChecker(self.root).check_job("97", self.job_files(paths), self.result(5))
++
++    def test_finished_off_tile_files_that_are_right_have_no_problem(self):
++        manager, _ = self.run_new()
++        checker = R.IntegrityChecker(self.out)
++        self.assertEqual(checker.problems_in_finished_job("97", manager.folder.read_job_record("97")), [])
++
++    def test_a_damaged_finished_off_tile_file_is_found_by_the_verification_of_a_resume(self):
++        manager, _ = self.run_new()
++        damage_in_the_middle(self.path(OFF_97[0]))
++        problems = R.IntegrityChecker(self.out).problems_in_finished_job("97", manager.folder.read_job_record("97"))
++        self.assertEqual(len(problems), 1)
++        self.assertIn(f"{OFF_97[0]} and {OFF_97[1]} cannot be read", problems[0])
++
++    def test_the_off_tile_files_do_not_confuse_the_check_of_the_tile_files(self):
++        manager, _ = self.run_new()
++        record = manager.folder.read_job_record("98")
++        self.assertEqual(R.IntegrityChecker(self.out).problems_in_finished_job("98", record), [])
++
++    def test_the_manifest_refuses_a_job_whose_off_tile_files_disagree_with_its_category(self):
++        manager, _ = self.run_new()
++        records = {job: manager.folder.read_job_record(job) for job in manager.plan.jobs}
++        records["97"]["off_tile_files"][OFF_97[0]]["pairs"] = 5
++        with self.assertRaisesRegex(R.ReportError, "job 97: its off-tile files hold 5 and 1 pairs, but the job counted 1"):
++            R.Manifest(self.sheet, manager.plan, records, []).render()
++
++
++class CommandTests(CliTestCase):
++    """The whole command. The off-tile files are written only when --off-tile is given."""
++
++    def interrupted_off_tile_run(self):
++        """A run with --off-tile in which job 98 failed, so the folder is unfinished and job 97 is complete."""
++        with mock.patch.object(J.DemuxJobManager, "_run_and_commit", autospec=True, side_effect=self.fail_second_job()):
++            code, _, _ = self.run_command("--off-tile")
++        self.assertEqual(code, 1)
++
++    def test_by_default_the_off_tile_pairs_are_only_counted(self):
++        code, _, err = self.run_command()
++        self.assertEqual((code, err), (0, ""))
++        self.assertFalse(os.path.exists(self.path("off_tile")))
++        categories = {(row["job"], row["category"]): row["pairs"] for row in table_of(self.manifest_text(), "categories")}
++        self.assertEqual(categories[("97", "off_tile")], "1")
++
++    def test_with_the_option_the_command_writes_the_off_tile_files(self):
++        code, _, err = self.run_command("--off-tile")
++        self.assertEqual((code, err), (0, ""))
++        self.assertEqual(len(records(self.path(OFF_97[0]))), 1)
++        self.assertEqual(records(self.path(OFF_98[0])), [])
++
++    def test_the_off_tile_files_are_not_directly_in_the_folder_that_tileseq_mut_reads(self):
++        self.run_command("--off-tile")
++        top_level = [name for name in os.listdir(self.out) if name.endswith(naming.SUFFIX)]
++        self.assertFalse([name for name in top_level if "off_tile" in name])
++
++    def test_the_dry_run_shows_the_files_only_with_the_option(self):
++        _, shown, _ = self.run_command("--dry-run")
++        self.assertNotIn("fit none of its tiles", shown)
++        _, shown, _ = self.run_command("--dry-run", "--off-tile")
++        self.assertIn(f"and the pairs that fit none of its tiles to {OFF_97[0]}, {OFF_97[1]}", shown)
++        self.assertFalse(os.path.exists(self.out))
++
++    def test_the_manifest_has_a_row_for_each_job_that_wrote_them(self):
++        self.run_command("--off-tile")
++        rows = table_of(self.manifest_text(), "off_tile_files")
++        self.assertEqual([(row["job"], row["r1_file"], row["r2_file"], row["pairs"]) for row in rows],
++                         [("97", OFF_97[0], OFF_97[1], "1"), ("98", OFF_98[0], OFF_98[1], "0")])
++        self.assertEqual(rows[0]["percent_of_job"], "11.11")                       # 1 of the 9 pairs of job 97
++        self.assertEqual(int(rows[0]["r1_bytes"]), os.path.getsize(self.path(OFF_97[0])))
++        self.assertEqual(int(rows[0]["r2_bytes"]), os.path.getsize(self.path(OFF_97[1])))
++
++    def test_the_off_tile_pairs_of_the_table_are_the_off_tile_category_of_the_job(self):
++        self.run_command("--off-tile")
++        text = self.manifest_text()
++        categories = {(row["job"], row["category"]): row["pairs"] for row in table_of(text, "categories")}
++        for row in table_of(text, "off_tile_files"):
++            self.assertEqual(row["pairs"], categories[(row["job"], "off_tile")])
++
++    def test_the_manifest_table_is_there_but_empty_without_the_option(self):
++        self.run_command()
++        self.assertEqual(table_of(self.manifest_text(), "off_tile_files"), [])
++        self.assertIn("## off_tile_files\njob\tr1_file\tr2_file", self.manifest_text())
++
++    def test_the_header_says_whether_the_off_tile_pairs_were_written(self):
++        self.run_command("--off-tile")
++        self.assertIn("# off-tile pairs: written to off_tile/\n", self.manifest_text())
++        shutil.rmtree(self.out)
++        self.run_command()
++        self.assertIn("# off-tile pairs: counted, not written\n", self.manifest_text())
++
++    def test_checksums_cover_the_off_tile_files(self):
++        self.run_command("--off-tile", "--checksums")
++        rows = table_of(self.manifest_text(), "off_tile_files")
++        self.assertEqual(rows[0]["r1_sha256"], sha256(self.path(OFF_97[0])))
++        self.assertEqual(rows[0]["r2_sha256"], sha256(self.path(OFF_97[1])))
++        self.assertEqual(rows[1]["r1_sha256"], sha256(self.path(OFF_98[0])))
++
++    def test_without_checksums_the_table_has_no_checksum_columns(self):
++        self.run_command("--off-tile")
++        self.assertNotIn("r1_sha256", self.manifest_text().split("## off_tile_files\n", 1)[1].split("\n", 1)[0])
++
++    def test_the_run_is_otherwise_the_same_with_and_without_the_option(self):
++        self.run_command("--off-tile")
++        first = {name: sha256(self.path(name)) for name in FILES_97 + FILES_98}
++        shutil.rmtree(self.out)
++        self.run_command()
++        self.assertEqual({name: sha256(self.path(name)) for name in FILES_97 + FILES_98}, first)
++
++    def test_resume_with_the_other_choice_is_refused_in_both_directions_and_says_what_changed(self):
++        self.interrupted_run()
++        code, _, err = self.run_command("--resume", "--off-tile")
++        self.assertEqual(code, 1)
++        self.assertIn("off_tile was false, now true", err)
++        shutil.rmtree(self.out)
++        self.interrupted_off_tile_run()
++        code, _, err = self.run_command("--resume")
++        self.assertEqual(code, 1)
++        self.assertIn("off_tile was true, now false", err)
++
++    def test_resume_finishes_the_off_tile_files_of_the_rest(self):
++        self.interrupted_off_tile_run()
++        code, out, _ = self.run_command("--resume", "--off-tile")
++        self.assertEqual(code, 0)
++        self.assertIn("run complete: 1 job(s) run now, 1 already complete", out)
++        self.assertEqual(sorted(os.listdir(self.path("off_tile"))), basenames(OFF_97 + OFF_98))
++
++    def test_verify_all_refuses_a_damaged_finished_off_tile_file_that_has_its_size(self):
++        self.interrupted_off_tile_run()
++        damage_in_the_middle(self.path(OFF_97[0]))
++        code, _, err = self.run_command("--resume", "--off-tile", "--verify-all")
++        self.assertEqual(code, 1)
++        self.assertIn(f"{OFF_97[0]} and {OFF_97[1]} cannot be read", err)
++
++    def test_force_without_the_option_removes_the_off_tile_files_of_the_earlier_run(self):
++        self.run_command("--off-tile")
++        self.assertEqual(self.run_command("--force")[0], 0)
++        self.assertEqual(sorted(os.listdir(self.path("off_tile"))), [])
++
++    def test_the_help_names_the_option_and_says_it_is_off_unless_given(self):
++        parser = __import__("TileSeqDemux.cli", fromlist=["DemuxLauncher"]).DemuxLauncher().build_parser()
++        self.assertIn("--off-tile", parser.format_help())
++        self.assertFalse(parser.parse_args(self.command()).off_tile)
++        self.assertTrue(parser.parse_args(self.command("--off-tile")).off_tile)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_demux_report.py b/tests/test_demux_report.py
+index c37ced6..0816d6b 100644
+--- a/tests/test_demux_report.py
++++ b/tests/test_demux_report.py
+@@ -199,7 +199,8 @@ class FilePairRuleTests(unittest.TestCase):
+ 
+ class IntegrityCheckerTests(ReportTestCase):
+     def tile_files(self, r1, r2, tile="1"):
+-        return SimpleNamespace(tiles={tile: SimpleNamespace(final_names=("final_R1.fastq.gz", "final_R2.fastq.gz"), tmp_paths=(r1, r2))})
++        names = ("final_R1.fastq.gz", "final_R2.fastq.gz")
++        return SimpleNamespace(tiles={tile: SimpleNamespace(final_names=names, tmp_paths=(r1, r2))}, off_tile=None)
+ 
+     def result(self, written=9, tile="1"):
+         return SimpleNamespace(tally={"written": {tile: written}})
+@@ -223,7 +224,9 @@ class IntegrityCheckerTests(ReportTestCase):
+     def test_every_tile_is_checked_and_every_problem_listed(self):
+         r1, r2 = self.raw_paths()
+         files = SimpleNamespace(tiles={"1": SimpleNamespace(final_names=("a_R1.fastq.gz", "a_R2.fastq.gz"), tmp_paths=(r1, r2)),
+-                                       "12": SimpleNamespace(final_names=("b_R1.fastq.gz", "b_R2.fastq.gz"), tmp_paths=(r1, r2))})
++                                       "12": SimpleNamespace(final_names=("b_R1.fastq.gz", "b_R2.fastq.gz"),
++                                                             tmp_paths=(r1, r2))},
++                               off_tile=None)
+         with self.assertRaises(R.IntegrityError) as caught:
+             self.checker.check_job("97", files, SimpleNamespace(tally={"written": {"1": 5, "12": 6}}))
+         self.assertEqual(len(caught.exception.problems), 2)
+@@ -271,7 +274,8 @@ class ManifestTests(ReportTestCase):
+         return sections(self.manifest_text())
+ 
+     def test_the_manifest_has_every_section(self):
+-        self.assertEqual(list(self.finished_manifest()), ["header", "samples", "jobs", "categories", "off_tile_regions", "links"])
++        self.assertEqual(list(self.finished_manifest()),
++                         ["header", "samples", "jobs", "categories", "off_tile_regions", "off_tile_files", "links"])
+ 
+     def test_the_header_says_how_the_run_was_made(self):
+         header = "\n".join(self.finished_manifest()["header"])

@@ -8,7 +8,10 @@ tileseq_mut finds its input like this:
 Everything in tileseq_demux that decides which file belongs to which sample, or names a file it writes, goes through
 this module, so the rules live in one place. Standard library only.
 """
+import os
+
 SUFFIX = ".fastq.gz"
+OFF_TILE_FOLDER = "off_tile"       # inside the output folder; the pairs that fit none of a job's tiles go here
 
 
 def sample_id(file_name):
@@ -20,6 +23,12 @@ def is_mate_file(file_name, sample, mate):
     """True when `file_name` is the R1 (mate=1) or R2 (mate=2) file of `sample`."""
     after_id = file_name[len(sample) + 1:]
     return file_name.startswith(sample + "_") and file_name.endswith(SUFFIX) and f"_R{mate}_" in after_id
+
+
+def off_tile_file_name(shared, mate):
+    """The name, inside the output folder, of the R1 or R2 file that holds a job's off-tile pairs. They are kept in a folder
+    of their own, so that tileseq_mut, which reads only the files directly inside its -f folder, does not see them."""
+    return os.path.join(OFF_TILE_FOLDER, f"{shared}_S{shared}_off_tile_R{mate}_001{SUFFIX}")
 
 
 def tile_file_name(sample, mate):

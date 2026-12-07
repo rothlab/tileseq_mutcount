@@ -19,6 +19,7 @@ Tools and records from the development of `tileseq_demux` (tickets 1.2 to 1.6). 
 | `evidence/` | The scripts of ticket 1.2 that produced the evidence for the method: what each one is for and what it showed. See `evidence/README.md`. | nothing; kept as a record |
 | `compare_with_intern.py` | Compares a whole-plate run with the first demultiplexer's per-tile files: for each sample the share of the old pairs the new output has, the pairs it adds, the pairs in two tiles of a group, and whether R2 agrees with R1. Read-only. | ticket 1.8; tests in `tests/test_demux_compare_with_intern.py` |
 | `compare_with_intern.sbatch` | Runs it as a Slurm job with 8 workers, about half an hour for a plate. | ticket 1.8 |
+| `check_off_tile.py` | Checks the off-tile files of a finished run (one made with `--off-tile`) against the manifest, the tile files and the raw FASTQ files: the counts, that no pair is also in a tile file, and that every record is the raw one, in the raw order. Read-only. | ticket 1.8; tests in `tests/test_demux_check_off_tile.py` |
 
 ## Running the acceptance
 

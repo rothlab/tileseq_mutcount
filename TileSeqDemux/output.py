@@ -42,8 +42,9 @@ PLAN_NAME = "output_plan.json"
 JOBS_NAME = "jobs"
 JOB_RECORD_NAME = "job.json"
 
-TILE = "tile"       # a file tileseq_demux writes
-LINK = "link"       # a symbolic link to a raw file
+TILE = "tile"                   # a file tileseq_demux writes: the pairs of one sample
+OFF_TILE_FILE = "off_tile"      # a file tileseq_demux writes: the pairs of one job that fit none of its tiles
+LINK = "link"                   # a symbolic link to a raw file
 
 
 class PlanError(Exception):
@@ -96,7 +97,7 @@ class PlannedFile:
     """One file or link of the plan. `name` is the final name inside the output folder."""
     kind: str
     name: str
-    job: Optional[str] = None       # tile files: the shared sample ID of the job that writes them
+    job: Optional[str] = None       # tile and off-tile files: the shared sample ID of the job that writes them
     target: Optional[str] = None    # links: the absolute path of the raw file
 
     @property
@@ -115,15 +116,18 @@ class OutputPlan:
         self._check_names_are_unique()
 
     @classmethod
-    def build(cls, sheet, raw_dir, raw_names):
-        """`raw_names` are the file names found in `raw_dir`. Raises PlanError if a shared sample has no single pair."""
+    def build(cls, sheet, raw_dir, raw_names, off_tile=False):
+        """`raw_names` are the file names found in `raw_dir`. Raises PlanError if a shared sample has no single pair.
+        With `off_tile` every job also writes an R1 and an R2 file of the pairs that fit none of its tiles."""
         raw_dir = os.path.abspath(raw_dir)
         fastq_names = sorted(name for name in raw_names if name.endswith(naming.SUFFIX))
         raw_pairs = {group.shared: cls._raw_pair(group.shared, fastq_names) for group in sheet.groups}
         pooled = set(itertools.chain.from_iterable(raw_pairs.values()))
         tiles = itertools.chain.from_iterable(cls._tile_entries(group) for group in sheet.groups)
+        groups = sheet.groups if off_tile else ()
+        off_tile_files = itertools.chain.from_iterable(cls._off_tile_entries(group) for group in groups)
         links = [PlannedFile(LINK, name, target=os.path.join(raw_dir, name)) for name in fastq_names if name not in pooled]
-        return cls(list(tiles) + links, raw_pairs)
+        return cls(list(tiles) + list(off_tile_files) + links, raw_pairs)
 
     @staticmethod
     def _raw_pair(shared, fastq_names):
@@ -140,6 +144,11 @@ class OutputPlan:
         for sample, mate in itertools.product(group.members, (1, 2)):
             yield PlannedFile(TILE, naming.tile_file_name(sample, mate), job=group.shared)
 
+    @staticmethod
+    def _off_tile_entries(group):
+        for mate in (1, 2):
+            yield PlannedFile(OFF_TILE_FILE, naming.off_tile_file_name(group.shared, mate), job=group.shared)
+
     def _check_names_are_unique(self):
         counts = Counter(entry.name for entry in self.entries)
         repeated = sorted(name for name, count in counts.items() if count > 1)
@@ -151,11 +160,32 @@ class OutputPlan:
         return tuple(entry for entry in self.entries if entry.kind == TILE)
 
     @property
+    def off_tile_entries(self):
+        return tuple(entry for entry in self.entries if entry.kind == OFF_TILE_FILE)
+
+    @property
+    def has_off_tile(self):
+        """True when the jobs of this plan write their off-tile pairs."""
+        return bool(self.off_tile_entries)
+
+    @property
+    def written_entries(self):
+        """Every file the jobs write: the tile files and the off-tile files."""
+        return self.tile_entries + self.off_tile_entries
+
+    @property
     def links(self):
         return tuple(entry for entry in self.entries if entry.kind == LINK)
 
     def tile_files(self, job):
         return tuple(entry for entry in self.tile_entries if entry.job == job)
+
+    def off_tile_files(self, job):
+        return tuple(entry for entry in self.off_tile_entries if entry.job == job)
+
+    def job_files(self, job):
+        """Every file a job writes, the tile files first."""
+        return self.tile_files(job) + self.off_tile_files(job)
 
     def describe(self):
         """Lines for --dry-run: what each job reads and writes, and how many links there will be."""
@@ -164,6 +194,9 @@ class OutputPlan:
             raw_r1, raw_r2 = self.raw_pairs[job]
             lines.append(f"job {job}: reads {raw_r1} and {raw_r2}")
             lines.append("  writes " + ", ".join(entry.name for entry in self.tile_files(job)))
+            if self.off_tile_files(job):
+                names = ", ".join(entry.name for entry in self.off_tile_files(job))
+                lines.append(f"  and the pairs that fit none of its tiles to {names}")
         lines.append(f"links to raw files (unshared samples and other FASTQ files): {len(self.links)}")
         lines.append(f"reports: {MANIFEST_NAME}, {LOGS_NAME}/ (run record, plan, one record per job); "
               f"{MARKER_NAME} until the run finishes")
@@ -262,8 +295,10 @@ class OutputFolder:
 
     def _resume(self):
         unfinished = [job for job in self.plan.jobs if job not in self.completed_jobs()]
-        for job in unfinished:
-            self._remove_tile_files(self.plan.tile_files(job), tmp=True, final=True)
+        # what the recorded plan listed too, so that files of a kind this run no longer writes are not left behind
+        written = itertools.chain(self._recorded_entries(), self.plan.written_entries)
+        leftovers = {(entry.kind, entry.name): entry for entry in written if entry.kind != LINK and entry.job in unfinished}
+        self._remove_tile_files(leftovers.values(), tmp=True, final=True)
         os.makedirs(self.logs, exist_ok=True)
         self._write_plan_record()
         resumes = self._read_json(self.run_record).get("resumes", 0) + 1
@@ -311,9 +346,9 @@ class OutputFolder:
         self._write_text(self.run_record, json.dumps(record, indent=2, sort_keys=True) + "\n")
 
     def commit_job(self, job):
-        """Give a job's tile files their final names. Call this after the job has passed its checks, then write the
-        job's record."""
-        entries = self.plan.tile_files(job)
+        """Give a job's files their final names, the tile files and the off-tile files. Call this after the job has
+        passed its checks, then write the job's record."""
+        entries = self.plan.job_files(job)
         missing = [entry.tmp_name for entry in entries if not os.path.isfile(self.path_of(entry.tmp_name))]
         if missing:
             raise OutputFolderError(f"job {job}: cannot commit, these files are missing: {', '.join(missing)}")
@@ -323,9 +358,9 @@ class OutputFolder:
     def mark_failed(self, job, reason, keep_tmp=False):
         """Record that a job failed. The .tmp files go (unless keep_tmp), and so do any final-named files of the failing
         job, which can exist if it failed part way through its renames. Jobs that completed are left alone."""
-        self._remove_tile_files(self.plan.tile_files(job), tmp=False, final=True)
+        self._remove_tile_files(self.plan.job_files(job), tmp=False, final=True)
         if not keep_tmp:
-            self._remove_tile_files(self.plan.tile_entries, tmp=True, final=False)
+            self._remove_tile_files(self.plan.written_entries, tmp=True, final=False)
         self.update_run_record(status="failed", failed_job=job, reason=reason, finished=_now(),
                                jobs_complete=len(self.completed_jobs()), jobs_total=len(self.plan.jobs))
         self._write_marker(failed_job=job, reason=reason)

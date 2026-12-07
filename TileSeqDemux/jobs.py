@@ -7,7 +7,8 @@
 
 A job reads the pooled R1 and R2 files once. Two bowtie2 processes align the mates to the whole gene, and their output is
 joined to the reads as it streams past, so memory does not depend on the size of the files. Each pair is classified and
-written to the file of its tile. When the pass is over, the job checks that bowtie2 behaved and that every count agrees.
+written to the file of its tile, and a pair that fits none of the tiles is written to the job's off-tile files, when the plan
+has them. When the pass is over, the job checks that bowtie2 behaved and that every count agrees.
 Only then does the manager give the job's files their final names, and write the job's record as the very last step.
 
 Settings are checked before anything is touched, so a mistyped option or an impossible minimum coverage stops the run at
@@ -36,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from TileSeqDemux import naming
 from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
-from TileSeqDemux.classify import POLICIES, PairClassifier, Tally
+from TileSeqDemux.classify import OFF_TILE, POLICIES, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
@@ -146,10 +147,12 @@ class TileFiles:
 
 @dataclass(frozen=True)
 class JobFiles:
-    """Everything a job reads and writes: the raw pair, the files of each tile (by tile number), and the bowtie2 logs."""
+    """Everything a job reads and writes: the raw pair, the files of each tile (by tile number), the files of the pairs that
+    fit no tile (None when the plan has none), and the bowtie2 logs."""
     raw: Tuple[str, str]
     tiles: Dict[str, TileFiles]
     logs: Tuple[str, str]
+    off_tile: Optional[TileFiles] = None
 
 
 @dataclass
@@ -163,13 +166,15 @@ class JobResult:
     cpu_seconds: Dict[str, float]       # "python" and "bowtie2" (the children of this process)
     peak_rss_mb: Dict[str, float]       # the peak so far of this process and of its largest child
     logs: Tuple[str, str] = ()
+    off_tile_files: Dict[str, dict] = field(default_factory=dict)       # like `files`, for the off-tile pairs
 
     def to_record(self, fingerprint, started, finished):
         """The job's record, demux_logs/jobs/<job>/job.json."""
         return {"job": self.job, "status": "complete", "started": started, "finished": finished,
                 "fingerprint": fingerprint, "pairs_in": self.tally["pairs_in"], "tally": self.tally,
                 "aligned": {"r1": self.aligned[0], "r2": self.aligned[1]}, "files": self.files,
-                "wall_seconds": self.wall_seconds, "cpu_seconds": self.cpu_seconds, "peak_rss_mb": self.peak_rss_mb,
+                "off_tile_files": self.off_tile_files, "wall_seconds": self.wall_seconds,
+                "cpu_seconds": self.cpu_seconds, "peak_rss_mb": self.peak_rss_mb,
                 "bowtie2_logs": [os.path.basename(path) for path in self.logs]}
 
 
@@ -183,8 +188,9 @@ def effective_min_cover(sheet, settings):
     return sheet.min_cover if settings.min_cover is None else settings.min_cover
 
 
-def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version):
-    """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]}."""
+def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_tile=False):
+    """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]};
+    `off_tile` says whether the job also writes the pairs that fit none of its tiles."""
     components = {
         "sequence_sha256": hashlib.sha256(sheet.sequence.encode()).hexdigest(),
         "cds_start": sheet.cds_start,
@@ -192,6 +198,7 @@ def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version):
         "min_cover": effective_min_cover(sheet, settings),
         "ambiguous": settings.ambiguous,
         "both_strands": settings.both_strands,
+        "off_tile": off_tile,
         "bowtie2": bowtie2_version,
         "tool_version": settings.tool_version,
         "group": {"shared": group.shared, "unique": list(group.unique),
@@ -307,7 +314,10 @@ class DemuxJob:
         started = time.perf_counter()
         cpu_before = _cpu_seconds()
         tally = Tally(self._tile_numbers)
-        outputs = TileOutputs({tile: files.tmp_paths for tile, files in self.files.tiles.items()})
+        paths = {tile: files.tmp_paths for tile, files in self.files.tiles.items()}
+        if self.files.off_tile is not None:
+            paths[OFF_TILE] = self.files.off_tile.tmp_paths               # a tile number is never called "off_tile"
+        outputs = TileOutputs(paths)
         with ExitStack() as stack:
             aligners = [stack.enter_context(self._aligner(mate)) for mate in (1, 2)]
             for aligner in aligners:
@@ -323,7 +333,7 @@ class DemuxJob:
                          wall_seconds=round(time.perf_counter() - started, 2),
                          cpu_seconds={name: round(cpu_after[name] - cpu_before[name], 2) for name in cpu_after},
                          peak_rss_mb={name: round(size, 1) for name, size in _peak_megabytes().items()},
-                         logs=self.files.logs)
+                         logs=self.files.logs, off_tile_files=self._off_tile_sizes(tally))
 
     def _aligner(self, mate):
         return MateAligner(self._reference_prefix, self.files.raw[mate - 1], mate, self._settings.threads,
@@ -333,11 +343,14 @@ class DemuxJob:
     def _pass(self, reader, streams, tally, outputs, aligners):
         first_stream, second_stream = streams
         classify, record, write = self._classifier.classify, tally.add, outputs.write
+        keep_off_tile = self.files.off_tile is not None
         for count, pair in enumerate(reader.pairs(), 1):
             assignment = classify(first_stream.take(pair.read_id), second_stream.take(pair.read_id))
             record(assignment)
             for tile in assignment.tiles:
                 write(tile, pair)
+            if keep_off_tile and assignment.category == OFF_TILE:
+                write(OFF_TILE, pair)
             if count % self.CHECK_EVERY == 0:
                 self._check_in(count, aligners)
 
@@ -348,8 +361,11 @@ class DemuxJob:
 
     @staticmethod
     def _check_counts(tally, outputs):
-        if outputs.counts != tally.written:
-            raise JobCheckError(f"pairs written {outputs.counts} do not agree with pairs counted {tally.written}")
+        expected = dict(tally.written)
+        if OFF_TILE in outputs.counts:
+            expected[OFF_TILE] = tally.categories[OFF_TILE]
+        if outputs.counts != expected:
+            raise JobCheckError(f"pairs written {outputs.counts} do not agree with pairs counted {expected}")
 
     def _file_sizes(self, tally):
         files = {}
@@ -357,6 +373,14 @@ class DemuxJob:
             for name, path in zip(tile_files.final_names, tile_files.tmp_paths):
                 files[name] = {"size": os.path.getsize(path), "pairs": tally.written[tile]}
         return files
+
+    def _off_tile_sizes(self, tally):
+        """Like _file_sizes, for the files of the off-tile pairs: empty when the job does not write them."""
+        if self.files.off_tile is None:
+            return {}
+        pairs = tally.categories[OFF_TILE]
+        return {name: {"size": os.path.getsize(path), "pairs": pairs}
+                for name, path in zip(self.files.off_tile.final_names, self.files.off_tile.tmp_paths)}
 
 
 @contextmanager
@@ -451,8 +475,9 @@ class DemuxJobManager:
         return [f"job {finished.job}: {line}" for line in describe_differences(recorded, current)]
 
     def _changed_files(self, finished):
+        recorded = {**finished.record.get("files", {}), **finished.record.get("off_tile_files", {})}
         files = (RecordedFile(finished.job, name, self.folder.path_of(name), info.get("size"))
-                 for name, info in finished.record.get("files", {}).items())
+                 for name, info in recorded.items())
         problems = list(itertools.chain.from_iterable(RECORDED_FILE_RULES.check(file).problems for file in files))
         if self.settings.verify_all and self._finished_check is not None and not problems:      # re-read what is there
             problems += self._finished_check(finished.job, finished.record)
@@ -464,7 +489,8 @@ class DemuxJobManager:
         pending = [job for job in self.plan.jobs if job not in done]
         self.folder.update_run_record(bowtie2=self._bowtie2_version, settings={
             "threads": self.settings.threads, "min_cover": effective_min_cover(self.sheet, self.settings),
-            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands}, **self._code_fields(mode))
+            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands,
+            "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
                       len(pending), len(done), self._bowtie2_version)
         results = [self._run_one(job) for job in pending]
@@ -538,12 +564,24 @@ class DemuxJobManager:
             tiles[self.sheet.samples[member].tile] = TileFiles(final_names=names, tmp_paths=tmp_paths)
         os.makedirs(self.folder.job_folder(job), exist_ok=True)
         logs = tuple(os.path.join(self.folder.job_folder(job), f"bowtie2_R{mate}.log") for mate in (1, 2))
-        return JobFiles(raw=raw, tiles=tiles, logs=logs)
+        return JobFiles(raw=raw, tiles=tiles, logs=logs, off_tile=self._off_tile_files(job))
+
+    def _off_tile_files(self, job):
+        """The final names and .tmp paths of the job's off-tile files, or None when the plan has none. Their folder is
+        made."""
+        if not self.plan.off_tile_files(job):
+            return None
+        names = tuple(naming.off_tile_file_name(job, mate) for mate in (1, 2))
+        entries = {entry.name: entry for entry in self.plan.off_tile_files(job)}
+        tmp_paths = tuple(self.folder.path_of(entries[name].tmp_name) for name in names)
+        os.makedirs(os.path.dirname(tmp_paths[0]), exist_ok=True)
+        return TileFiles(final_names=names, tmp_paths=tmp_paths)
 
     def _fingerprint(self, job):
         raw_inputs = {f"R{mate}": [name, os.path.getsize(os.path.join(self.raw_folder, name))]
                       for mate, name in enumerate(self.plan.raw_pairs[job], 1)}
-        return job_fingerprint(self.sheet, self._groups[job], raw_inputs, self.settings, self._bowtie2_version)
+        return job_fingerprint(self.sheet, self._groups[job], raw_inputs, self.settings, self._bowtie2_version,
+                               off_tile=bool(self.plan.off_tile_files(job)))
 
     @contextmanager
     def _file_log(self):

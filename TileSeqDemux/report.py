@@ -37,6 +37,7 @@ from TileSeqDemux.rules import REPORTS, Rule, RuleSet
 STRANDS = {False: "R1 forward strand only, R2 reverse strand only (as tileseq_mut without -rc)",
            True: "both strands for both mates (--rc, as tileseq_mut -rc)"}
 AMBIGUOUS_TEXT = {"drop": "dropped, written to no tile", "both": "written to every tile that takes them"}
+OFF_TILE_TEXT = {True: f"written to {naming.OFF_TILE_FOLDER}/", False: "counted, not written"}
 UNASSIGNED_CATEGORIES = (classify.R1_UNMAPPED, classify.R2_UNMAPPED, classify.BOTH_UNMAPPED, classify.OFF_TILE,
                          classify.AMBIGUOUS)
 REGION_MEANING = {classify.MIXED: "the two mates lie in different places",
@@ -110,6 +111,9 @@ class IntegrityChecker:
         """Raise IntegrityError if the new files of a job, still under their .tmp names, are not as the job says."""
         pairs = [FilePair(job, tile_files.final_names, result.tally["written"][tile], *count_pairs(*tile_files.tmp_paths))
                  for tile, tile_files in files.tiles.items()]
+        if files.off_tile is not None:
+            expected = result.tally["categories"].get(classify.OFF_TILE, 0)
+            pairs.append(FilePair(job, files.off_tile.final_names, expected, *count_pairs(*files.off_tile.tmp_paths)))
         problems = self._problems(pairs)
         if problems:
             raise IntegrityError(problems)
@@ -128,7 +132,19 @@ class IntegrityChecker:
             else:
                 paths = [os.path.join(self._output_folder, name) for name in (r1, r2)]
                 pairs.append(FilePair(job, (r1, r2), files[r1]["pairs"], *count_pairs(*paths)))
+        pairs += self._off_tile_pairs_of_record(job, record)
         return pairs
+
+    def _off_tile_pairs_of_record(self, job, record):
+        """The FilePair of the job's off-tile files, listed in the record under a key of their own, or none."""
+        files = record.get("off_tile_files", {})
+        if not files:
+            return []
+        names = sorted(files)                       # the R1 file sorts before the R2 file
+        if len(names) != 2:
+            return [FilePair(job, tuple(names), 0, 0, "the record does not list exactly the R1 and the R2 file")]
+        paths = [os.path.join(self._output_folder, name) for name in names]
+        return [FilePair(job, tuple(names), files[names[0]]["pairs"], *count_pairs(*paths))]
 
     @staticmethod
     def _problems(pairs):
@@ -191,6 +207,7 @@ class Manifest:
                     self._table("categories", ["job", "category", "pairs", "percent_of_job"], self._category_rows()),
                     self._table("off_tile_regions", ["job", "region", "pairs", "percent_of_off_tile", "meaning"],
                                 self._region_rows()),
+                    self._table("off_tile_files", self._off_tile_file_columns(), self._off_tile_file_rows()),
                     self._table("links", ["name", "target"], [[entry.name, entry.target] for entry in self._plan.links])]
         return "\n\n".join(sections) + "\n"
 
@@ -230,6 +247,27 @@ class Manifest:
                 row = [member, job, "shared" if member == job else "unique", self._sheet.samples[member].tile, names[0],
                        names[1], r1["pairs"], percent(r1["pairs"], record["pairs_in"]), r1["size"], r2["size"]]
                 rows.append(row + ([self._checksums[name] for name in names] if self._checksums is not None else []))
+        return rows
+
+    def _off_tile_file_columns(self):
+        columns = ["job", "r1_file", "r2_file", "pairs", "percent_of_job", "r1_bytes", "r2_bytes"]
+        return columns + (["r1_sha256", "r2_sha256"] if self._checksums is not None else [])
+
+    def _off_tile_file_rows(self):
+        """One row for each job that wrote its off-tile pairs: none when the run did not write them."""
+        rows = []
+        for job in self._plan.jobs:
+            record = self._records[job]
+            files = record.get("off_tile_files", {})
+            if not files:
+                continue
+            r1, r2 = sorted(files)
+            expected = record["tally"]["categories"].get(classify.OFF_TILE, 0)
+            if files[r1]["pairs"] != expected or files[r2]["pairs"] != expected:
+                raise ReportError(f"job {job}: its off-tile files hold {files[r1]['pairs']} and {files[r2]['pairs']} pairs, "
+                                  f"but the job counted {expected} off-tile pairs")
+            row = [job, r1, r2, expected, percent(expected, record["pairs_in"]), files[r1]["size"], files[r2]["size"]]
+            rows.append(row + ([self._checksums[r1], self._checksums[r2]] if self._checksums is not None else []))
         return rows
 
     def _job_rows(self):
@@ -339,7 +377,8 @@ class RunFinisher:
         """The SHA-256 of every file the records list, by name, or None when checksums were not asked for."""
         if not self.checksums:
             return None
-        names = itertools.chain.from_iterable(record.get("files", {}) for record in records.values())
+        names = itertools.chain.from_iterable(itertools.chain(record.get("files", {}), record.get("off_tile_files", {}))
+                                              for record in records.values())
         return {name: file_sha256(self.folder.path_of(name)) for name in names}
 
     def _header(self, records, repository):
@@ -350,7 +389,8 @@ class RunFinisher:
                 ("bowtie2", first.get("fingerprint", {}).get("components", {}).get("bowtie2", UNKNOWN)),
                 ("generated", _timestamp()), ("parameter sheet", self._sheet_path() or UNKNOWN),
                 ("raw FASTQ folder", self.raw_folder), ("strands", STRANDS[self.settings.both_strands]),
-                ("minimum coverage", cover), ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous])]
+                ("minimum coverage", cover), ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous]),
+                ("off-tile pairs", OFF_TILE_TEXT[self.plan.has_off_tile])]
 
     def _run_record(self, records, repository, result):
         totals = {name: sum(record["tally"][name] for record in records.values())

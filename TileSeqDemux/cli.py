@@ -184,6 +184,8 @@ class DemuxLauncher:
         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
                             help="what to do with pairs that pass the test of two tiles (default: drop)")
         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
+        parser.add_argument("--off-tile", action="store_true",
+                            help="also write the pairs that fit none of the tiles, to off_tile/ (default: only count them)")
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--resume", action="store_true",
                           help="finish an unfinished run, redoing only what is not complete")
@@ -254,7 +256,7 @@ class DemuxLauncher:
         if not sheet.needs_demultiplexing:
             print("nothing to do: no samples share an index")
             return
-        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)))
+        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)), off_tile=args.off_tile)
         if args.dry_run:
             print("\n".join(plan.describe()))
             return

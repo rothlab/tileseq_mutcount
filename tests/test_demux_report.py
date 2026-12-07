@@ -199,7 +199,8 @@ class FilePairRuleTests(unittest.TestCase):
 
 class IntegrityCheckerTests(ReportTestCase):
     def tile_files(self, r1, r2, tile="1"):
-        return SimpleNamespace(tiles={tile: SimpleNamespace(final_names=("final_R1.fastq.gz", "final_R2.fastq.gz"), tmp_paths=(r1, r2))})
+        names = ("final_R1.fastq.gz", "final_R2.fastq.gz")
+        return SimpleNamespace(tiles={tile: SimpleNamespace(final_names=names, tmp_paths=(r1, r2))}, off_tile=None)
 
     def result(self, written=9, tile="1"):
         return SimpleNamespace(tally={"written": {tile: written}})
@@ -223,7 +224,9 @@ class IntegrityCheckerTests(ReportTestCase):
     def test_every_tile_is_checked_and_every_problem_listed(self):
         r1, r2 = self.raw_paths()
         files = SimpleNamespace(tiles={"1": SimpleNamespace(final_names=("a_R1.fastq.gz", "a_R2.fastq.gz"), tmp_paths=(r1, r2)),
-                                       "12": SimpleNamespace(final_names=("b_R1.fastq.gz", "b_R2.fastq.gz"), tmp_paths=(r1, r2))})
+                                       "12": SimpleNamespace(final_names=("b_R1.fastq.gz", "b_R2.fastq.gz"),
+                                                             tmp_paths=(r1, r2))},
+                               off_tile=None)
         with self.assertRaises(R.IntegrityError) as caught:
             self.checker.check_job("97", files, SimpleNamespace(tally={"written": {"1": 5, "12": 6}}))
         self.assertEqual(len(caught.exception.problems), 2)
@@ -271,7 +274,8 @@ class ManifestTests(ReportTestCase):
         return sections(self.manifest_text())
 
     def test_the_manifest_has_every_section(self):
-        self.assertEqual(list(self.finished_manifest()), ["header", "samples", "jobs", "categories", "off_tile_regions", "links"])
+        self.assertEqual(list(self.finished_manifest()),
+                         ["header", "samples", "jobs", "categories", "off_tile_regions", "off_tile_files", "links"])
 
     def test_the_header_says_how_the_run_was_made(self):
         header = "\n".join(self.finished_manifest()["header"])

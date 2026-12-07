@@ -211,7 +211,8 @@ class NormalRunTests(RunTestCase):
         manager, _ = self.run_new()
         record = manager.folder._read_json(manager.folder.run_record)
         self.assertEqual(record["bowtie2"], "bowtie2-align-s version 2.5.1-standin")
-        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "both_strands": False})
+        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "both_strands": False,
+                                              "off_tile": False})
 
     def test_a_progress_line_is_logged_at_the_check_interval(self):
         with mock.patch.object(J.DemuxJob, "CHECK_EVERY", 3):
