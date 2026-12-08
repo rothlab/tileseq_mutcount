@@ -1,7 +1,7 @@
 """Shows what a rule that only routes read pairs would do with given pairs, and what tileseq_mut would count (ticket 1.8).
 
     PYTHONPATH=<the clone> python whatif_routing.py --sheet SHEET --sample 196 --sam1 R1.sam --sam2 R2.sam \
-                                                    --names NAMES.txt [--floors 0 10 25 50 75 100]
+                                                    --names NAMES.txt [--floors 0 10 25 50 75 100] [--region]
 
 The aim is that tileseq_demux does not change what tileseq_mut counts: which reads pass is tileseq_mut's decision, and the
 demultiplexer only has to say which of the tiles that share an index a pair belongs to. A rule for that has two parts.
@@ -26,6 +26,12 @@ wrote, align the two off-tile FASTQ files and list their read names. The columns
   no test     tileseq_mut's own test fails for both tiles, so tileseq_mut would not count it either way
   elsewhere   of the pairs sent to a tile: those that lie mostly in another tile of the sheet (a read of a neighbour)
 
+With --region the rule adds a test of where the pair lies: a pair that lies mostly in a tile of the sheet that is not one
+of the group's goes to no tile, however much of the group's tile it covers, and the column "elsewhere" is called "neighbour"
+and counts those pairs, which are then not in the "to tile" columns. This separates the reads of a neighbouring tile from
+the short products of the tile itself, which a floor cannot do: both cover part of the tile, but the products lie in it.
+Below the table, the tiles that the flagged pairs lie in are listed, for the first floor.
+
 The table says what changes, not what is right: "short" and "far" are the pairs for which a rule would still change
 tileseq_mut's answer; "elsewhere" is the price of a low floor. It writes no file.
 
@@ -41,7 +47,7 @@ from TileSeqDemux.classify import MIXED, OUTSIDE_TILES, PairClassifier, RegionMa
 from TileSeqDemux.sheet import SheetError, SheetReader
 
 DEFAULT_FLOORS = (0, 10, 25, 50, 75, 100)
-ROUTED, TIE, SHORT, FAR, NO_TEST = "routed", "tie", "short", "far", "no test"
+ROUTED, TIE, SHORT, FAR, NO_TEST, NEIGHBOUR = "routed", "tie", "short", "far", "no test", "neighbour"
 
 
 def _sibling(name):
@@ -71,8 +77,15 @@ def covered(first, second, tile, cds_start):
     return explain.covered_together(intervals)
 
 
-def route(first, second, tiles, cds_start, min_cover, floor):
-    """(outcome, tile number or None) for a pair with both mates aligned: ROUTED, TIE, SHORT, FAR or NO_TEST."""
+def lies_elsewhere(regions, first, second, group_numbers):
+    """The tile outside the group that the pair lies mostly in; None if it lies in the group, is mixed or is unplaced."""
+    label = regions.of_pair(first, second)
+    return label if label not in group_numbers and label not in (MIXED, OUTSIDE_TILES) else None
+
+
+def route(first, second, tiles, cds_start, min_cover, floor, regions=None, group_numbers=()):
+    """(outcome, tile number or None) for a pair with both mates aligned: ROUTED, TIE, SHORT, FAR, NO_TEST or, when
+    `regions` is given, NEIGHBOUR (the pair lies mostly in a tile outside the group)."""
     candidates = [tile for tile in tiles if counted_by_tileseq_mut(first, second, tile, cds_start, min_cover)]
     if not candidates:
         return NO_TEST, None
@@ -85,28 +98,33 @@ def route(first, second, tiles, cds_start, min_cover, floor):
         return SHORT, None
     if len(winners) > 1:
         return TIE, None
+    if regions is not None and lies_elsewhere(regions, first, second, group_numbers):
+        return NEIGHBOUR, None
     return ROUTED, winners[0].number
 
 
-def sweep(sheet, group_tiles, pairs, floors):
-    """{floor: (Counter of outcomes and tile numbers, routed pairs lying mostly in another tile of the sheet)}."""
+def sweep(sheet, group_tiles, pairs, floors, region_test=False):
+    """{floor: (Counter of outcomes and tile numbers, Counter of the tiles that the flagged pairs lie in)}. A flagged pair is
+    one that would go to a tile of the group but lies mostly in another tile of the sheet: with the region test it is
+    left out (NEIGHBOUR), without it it is counted as routed and only flagged."""
     regions = RegionMap(list(sheet.tiles.values()), sheet.cds_start)
     group_numbers = {tile.number for tile in group_tiles}
     results = {}
     for floor in floors:
-        counts, elsewhere = Counter(), 0
+        counts, flagged = Counter(), Counter()
         for first, second in pairs:
-            outcome, tile = route(first, second, group_tiles, sheet.cds_start, sheet.min_cover, floor)
+            outcome, tile = route(first, second, group_tiles, sheet.cds_start, sheet.min_cover, floor,
+                                  regions if region_test else None, group_numbers)
             counts[tile if outcome == ROUTED else outcome] += 1
-            if outcome == ROUTED:
-                region = regions.of_pair(first, second)
-                if region not in group_numbers and region not in (MIXED, OUTSIDE_TILES):
-                    elsewhere += 1
-        results[floor] = (counts, elsewhere)
+            if outcome == NEIGHBOUR or (outcome == ROUTED and not region_test):
+                label = lies_elsewhere(regions, first, second, group_numbers)
+                if label:
+                    flagged[label] += 1
+        results[floor] = (counts, flagged)
     return results
 
 
-def report(sheet, sample, names, first_alignments, second_alignments, floors):
+def report(sheet, sample, names, first_alignments, second_alignments, floors, region_test=False):
     """(lines to print)."""
     group = next((each for each in sheet.groups if sample in each.members), None)
     if group is None:
@@ -142,11 +160,18 @@ def report(sheet, sample, names, first_alignments, second_alignments, floors):
     lines += ["", "where a routing rule would send them, for each floor (percent of the tile's minimum mapped length that "
               "the two mates must cover together):"]
     heads = labels + ["tie", "short", "far", "no test"]
-    lines.append(f"  {'floor':>6} " + "".join(f"{head:>{width}}" for head in heads) + f"{'elsewhere':>{width + 2}}")
-    for floor, (counts, elsewhere) in sweep(sheet, tiles, pairs, floors).items():
+    last = "neighbour" if region_test else "elsewhere"
+    lines.append(f"  {'floor':>6} " + "".join(f"{head:>{width}}" for head in heads) + f"{last:>{width + 2}}")
+    results = sweep(sheet, tiles, pairs, floors, region_test)
+    for floor, (counts, flagged) in results.items():
         cells = [counts[tile.number] for tile in tiles] + [counts[TIE], counts[SHORT], counts[FAR], counts[NO_TEST]]
         shown = "".join(f"{cell:>{width},}" for cell in cells)
-        lines.append(f"  {str(floor) + '%':>6} {shown}{elsewhere:>{width + 2},}")
+        lines.append(f"  {str(floor) + '%':>6} {shown}{sum(flagged.values()):>{width + 2},}")
+    first_floor, (_, flagged) = next(iter(results.items()))
+    if flagged:
+        where = ", ".join(f"tile {label} {count:,}" for label, count in sorted(flagged.items(), key=lambda item: -item[1]))
+        what = "left out because they lie mostly in" if region_test else "routed although they lie mostly in"
+        lines += ["", f"at floor {first_floor}%, the pairs {what} a tile outside the group: {where}"]
     return lines
 
 
@@ -159,6 +184,8 @@ def main(argv=None):
     parser.add_argument("--names", required=True, help="a file with one read name on each line")
     parser.add_argument("--floors", nargs="+", type=float, default=list(DEFAULT_FLOORS),
                         help="the floors to try, in percent of the tile's minimum mapped length")
+    parser.add_argument("--region", action="store_true",
+                        help="leave out the pairs that lie mostly in a tile outside the group, whatever they cover")
     args = parser.parse_args(argv)
     try:
         if any(floor < 0 for floor in args.floors):
@@ -168,7 +195,7 @@ def main(argv=None):
         names = explain.read_names(args.names)
         floors = [int(floor) if floor == int(floor) else floor for floor in args.floors]
         lines = report(sheet, args.sample, names, explain.read_alignments(args.sam1, names),
-                       explain.read_alignments(args.sam2, names), floors)
+                       explain.read_alignments(args.sam2, names), floors, args.region)
     except (WhatIfError, SheetError, OSError) as error:
         print(str(error), file=sys.stderr)
         return 1

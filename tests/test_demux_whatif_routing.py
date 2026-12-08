@@ -54,12 +54,13 @@ class WhatIfTestCase(unittest.TestCase):
             handle.write(content)
         return path
 
-    def run_tool(self, floors=None, names=None, sample="193"):
+    def run_tool(self, floors=None, names=None, sample="193", extra=()):
         first, second = self.write("r1.sam", b"".join(self.first)), self.write("r2.sam", b"".join(self.second))
         listed = self.write("names.txt", "\n".join(self.names if names is None else names) + "\n")
         arguments = ["--sheet", self.sheet_path, "--sample", sample, "--sam1", first, "--sam2", second, "--names", listed]
         if floors:
             arguments += ["--floors"] + floors
+        arguments += list(extra)
         shown, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
             code = TOOL.main(arguments)
@@ -75,9 +76,9 @@ class WhatIfTestCase(unittest.TestCase):
                 rows[parts[0][:-1]] = [int(part.replace(",", "")) for part in parts[1:]]
         return rows
 
-    def rows_for(self, mates, floors=None):
+    def rows_for(self, mates, floors=None, extra=()):
         self.add("p", *mates)
-        code, shown, errors = self.run_tool(floors)
+        code, shown, errors = self.run_tool(floors, extra=extra)
         self.assertEqual((code, errors), (0, ""), errors)
         return self.table(shown)
 
@@ -158,6 +159,63 @@ class OutcomeTests(WhatIfTestCase):
         _, shown, _ = self.run_tool()
         for floor, row in self.table(shown).items():
             self.assertEqual(sum(row[:6]), 6, floor)
+
+
+class RegionTests(WhatIfTestCase):
+    """With --region a pair that lies mostly in a tile outside the group is left out, however much of the tile it covers."""
+
+    def test_a_read_of_a_neighbour_tile_is_left_out_at_every_floor(self):
+        rows = self.rows_for((NEIGHBOUR, NEIGHBOUR), floors=["0", "10"], extra=["--region"])
+        self.assertEqual(rows["0"], [0, 0, 0, 0, 0, 0, 1])
+        self.assertEqual(rows["10"], [0, 0, 0, 0, 0, 0, 1])
+
+    def test_the_short_product_that_lies_in_its_own_tile_is_still_routed(self):
+        rows = self.rows_for((SHORT, SHORT), floors=["0", "50"], extra=["--region"])
+        self.assertEqual(rows["0"], [0, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(rows["50"], [0, 1, 0, 0, 0, 0, 0])
+
+    def test_the_floor_is_still_asked_first(self):
+        rows = self.rows_for((NEIGHBOUR, NEIGHBOUR), floors=["25"], extra=["--region"])      # 14 of 64 is below 25%
+        self.assertEqual((rows["25"][3], rows["25"][6]), (1, 0))
+
+    def test_the_last_column_is_called_neighbour_and_the_other_mode_calls_it_elsewhere(self):
+        self.add("a", NEIGHBOUR, NEIGHBOUR)
+        header = lambda shown: next(line for line in shown.splitlines() if line.strip().startswith("floor"))
+        self.assertTrue(header(self.run_tool(extra=["--region"])[1]).endswith("neighbour"))
+        self.assertTrue(header(self.run_tool()[1]).endswith("elsewhere"))
+
+    def test_every_pair_is_in_exactly_one_column_in_this_mode_too(self):
+        for number, mates in enumerate([(FULL, FULL), (SHORT, SHORT), (NEIGHBOUR, NEIGHBOUR), (FAR, FAR), (EARLY, EARLY)]):
+            self.add(f"p{number}", *mates)
+        _, shown, _ = self.run_tool(extra=["--region"])
+        for floor, row in self.table(shown).items():
+            self.assertEqual(sum(row), 5, floor)
+
+    def test_the_tiles_that_the_flagged_pairs_lie_in_are_listed_in_both_modes(self):
+        self.add("a", NEIGHBOUR, NEIGHBOUR)
+        self.assertIn("left out because they lie mostly in a tile outside the group: tile 11 1",
+                      self.run_tool(extra=["--region"])[1])
+        self.assertIn("routed although they lie mostly in a tile outside the group: tile 11 1", self.run_tool()[1])
+
+    def test_nothing_is_listed_when_no_pair_is_flagged(self):
+        self.add("a", FULL, FULL)
+        self.assertNotIn("outside the group", self.run_tool()[1])
+
+
+class RegionUnitTests(unittest.TestCase):
+    class Regions:
+        def __init__(self, label):
+            self.label = label
+
+        def of_pair(self, first, second):
+            return self.label
+
+    def test_a_pair_that_lies_outside_the_group_names_its_tile(self):
+        self.assertEqual(TOOL.lies_elsewhere(self.Regions("11"), None, None, {"1", "12"}), "11")
+
+    def test_a_pair_in_a_tile_of_the_group_a_mixed_pair_and_an_unplaced_pair_are_not_flagged(self):
+        for label in ("1", "12", "mixed", "outside_tiles"):
+            self.assertIsNone(TOOL.lies_elsewhere(self.Regions(label), None, None, {"1", "12"}), label)
 
 
 class ReadingTests(WhatIfTestCase):
