@@ -232,6 +232,76 @@ class PlacedTests(WhatIfTestCase):
         self.assertNotIn("sent to a tile", self.run_tool(extra=["--region"])[1])
 
 
+class DecidedRuleTests(WhatIfTestCase):
+    """The rule decided for tileseq_demux 2.0: where the pair lies, the same place for both mates, tileseq_mut's own test."""
+    LATE_START = (1227, "20M", 20)          # lies in tile 12, but its read ends at CDS 1136; the test needs 1181
+    CHIMERA = ((1227, "72M79S", 151), (114, "36M", 36))
+
+    def decided(self, mates):
+        self.add("p", *mates)
+        code, shown, errors = self.run_tool()
+        self.assertEqual((code, errors), (0, ""), errors)
+        header = next(i for i, line in enumerate(shown.splitlines()) if "other tile" in line and "mixed" in line)
+        values = [int(part.replace(",", "")) for part in shown.splitlines()[header + 1].split()]
+        return dict(zip(["to tile 1", "to tile 12", "other tile", "mixed", "unplaced", "no reach"], values)), shown
+
+    def test_a_pair_that_lies_in_the_tile_goes_to_it(self):
+        self.assertEqual(self.decided((FULL, FULL))[0]["to tile 12"], 1)
+
+    def test_the_short_product_goes_to_its_tile_whatever_it_covers(self):
+        counts, _ = self.decided((SHORT, SHORT))
+        self.assertEqual((counts["to tile 12"], counts["no reach"]), (1, 0))
+
+    def test_a_pair_with_one_clipped_mate_goes_to_its_tile(self):
+        self.assertEqual(self.decided((LONG, CLIPPED))[0]["to tile 12"], 1)
+
+    def test_a_pair_of_the_other_tile_of_the_group_goes_to_it(self):
+        self.assertEqual(self.decided(((114, "36M115S", 151), (114, "36M", 36)))[0]["to tile 1"], 1)
+
+    def test_a_pair_that_lies_in_a_tile_outside_the_group_goes_to_none_and_the_tile_is_named(self):
+        counts, shown = self.decided((NEIGHBOUR, NEIGHBOUR))
+        self.assertEqual((counts["other tile"], counts["to tile 12"]), (1, 0))
+        self.assertIn("lying in a tile outside the group: tile 11 1", shown)
+
+    def test_a_pair_whose_mates_lie_in_two_places_goes_to_none(self):
+        counts, _ = self.decided(self.CHIMERA)
+        self.assertEqual((counts["mixed"], counts["to tile 1"], counts["to tile 12"]), (1, 0, 0))
+
+    def test_a_pair_that_lies_in_no_tile_is_unplaced(self):
+        self.assertEqual(self.decided((FAR, FAR))[0]["unplaced"], 1)
+
+    def test_a_pair_in_its_tile_that_fails_tileseq_muts_own_test_is_no_reach(self):
+        counts, _ = self.decided((self.LATE_START, self.LATE_START))
+        self.assertEqual((counts["no reach"], counts["to tile 12"]), (1, 0))
+
+    def test_a_pair_where_only_one_mate_reaches_is_no_reach(self):
+        counts, _ = self.decided((FULL, self.LATE_START))
+        self.assertEqual((counts["no reach"], counts["to tile 12"]), (1, 0))
+
+    def test_the_extra_pairs_are_those_that_the_current_rule_does_not_assign(self):
+        self.add("a", SHORT, SHORT)                       # off-tile today
+        self.add("b", FULL, (1227, "72M", 72))            # assigned today
+        _, shown, _ = self.run_tool()
+        self.assertIn("routed by this rule: 2; the current rule of tileseq_demux does not assign 1 of them", shown)
+        self.assertIn("and assigns 0 to another tile (expected 0)", shown)
+
+    def test_the_routed_total_counts_only_the_pairs_that_go_to_a_tile(self):
+        self.add("a", SHORT, SHORT)                       # routed
+        self.add("b", NEIGHBOUR, NEIGHBOUR)               # lies in tile 11
+        self.add("c", FAR, FAR)                           # unplaced
+        _, shown, _ = self.run_tool()
+        self.assertIn("routed by this rule: 1; the current rule of tileseq_demux does not assign 1 of them", shown)
+
+    def test_every_pair_with_both_mates_aligned_is_in_exactly_one_column(self):
+        for number, mates in enumerate([(FULL, FULL), (SHORT, SHORT), (NEIGHBOUR, NEIGHBOUR), self.CHIMERA, (FAR, FAR),
+                                        (self.LATE_START, self.LATE_START)]):
+            self.add(f"p{number}", *mates)
+        _, shown, _ = self.run_tool()
+        lines = shown.splitlines()
+        header = next(i for i, line in enumerate(lines) if "other tile" in line and "mixed" in line)
+        self.assertEqual(sum(int(part.replace(",", "")) for part in lines[header + 1].split()), 6)
+
+
 class RegionUnitTests(unittest.TestCase):
     class Regions:
         def __init__(self, label):

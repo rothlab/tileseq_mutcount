@@ -14,6 +14,14 @@ demultiplexer only has to say which of the tiles that share an index a pair belo
      percent of that tile's minimum mapped length (the 90% of its length that tileseq_demux asks of each mate today). With a
      floor of 0 any pair that covers a single position of a tile goes to it.
 
+The tool also measures the rule decided for tileseq_demux 2.0, in a last section, which has no floor: a pair goes to the
+tile of its index group that it lies in (the tile of the sheet that the pair overlaps most), if both mates lie in the same
+place and tileseq_mut's own test passes for that tile. A pair that lies in a tile outside the group (another tile), in two
+places (mixed), in no tile (unplaced), or that fails tileseq_mut's test for its tile (no reach) goes to the off-tile files.
+The section says how many of the pairs that this rule routes the current rule of tileseq_demux does not assign: that is
+the number of extra pairs that a run of 2.0 must show against a run of 1.x, when the pairs given are those that the current
+rule leaves out.
+
 For every floor the tool counts, over the pairs given, where the rule sends them. SAMPLE is a sample of the index group; SAM1
 and SAM2 are SAM files of the R1 and R2 reads of the pairs (bowtie2 in local mode, like tileseq_mut, with --norc for R1
 and --nofw for R2); NAMES.txt has one read name on each line. For the pairs that a run of tileseq_demux with --off-tile
@@ -49,6 +57,8 @@ from TileSeqDemux.sheet import SheetError, SheetReader
 
 DEFAULT_FLOORS = (0, 10, 25, 50, 75, 100)
 ROUTED, TIE, SHORT, FAR, NO_TEST, NEIGHBOUR = "routed", "tie", "short", "far", "no test", "neighbour"
+# the outcomes of the rule of tileseq_demux 2.0
+OTHER_TILE, MIXED_PAIR, UNPLACED, NO_REACH = "other tile", "mixed", "unplaced", "no reach"
 
 
 def _sibling(name):
@@ -102,6 +112,53 @@ def route(first, second, tiles, cds_start, min_cover, floor, regions=None, group
     if regions is not None and lies_elsewhere(regions, first, second, group_numbers):
         return NEIGHBOUR, None
     return ROUTED, winners[0].number
+
+
+def decide(first, second, tiles, regions, cds_start, min_cover, group_numbers):
+    """(outcome, tile number) under the rule decided for tileseq_demux 2.0, for a pair with both mates aligned: ROUTED with
+    the tile it goes to, or OTHER_TILE (with the tile it lies in), MIXED_PAIR, UNPLACED or NO_REACH, with None."""
+    label = regions.of_pair(first, second)
+    if label == MIXED:
+        return MIXED_PAIR, None
+    if label == OUTSIDE_TILES:
+        return UNPLACED, None
+    if label not in group_numbers:
+        return OTHER_TILE, label
+    tile = next(each for each in tiles if each.number == label)
+    if not counted_by_tileseq_mut(first, second, tile, cds_start, min_cover):
+        return NO_REACH, None
+    return ROUTED, label
+
+
+def decided_section(sheet, tiles, pairs, classifier):
+    """The lines about the rule decided for tileseq_demux 2.0."""
+    regions = RegionMap(list(sheet.tiles.values()), sheet.cds_start)
+    group_numbers = {tile.number for tile in tiles}
+    counts, elsewhere, extra, elsewhere_today = Counter(), Counter(), 0, 0
+    for first, second in pairs:
+        outcome, tile = decide(first, second, tiles, regions, sheet.cds_start, sheet.min_cover, group_numbers)
+        counts[tile if outcome == ROUTED else outcome] += 1
+        if outcome == OTHER_TILE:
+            elsewhere[tile] += 1
+        if outcome == ROUTED:
+            today = classifier.classify(first, second)
+            if not today.is_assigned:
+                extra += 1
+            elif today.category != "assigned:" + tile:
+                elsewhere_today += 1
+    width = max(len(f"to tile {tile.number}") for tile in tiles) + 2
+    heads = [f"to tile {tile.number}" for tile in tiles] + [OTHER_TILE, MIXED_PAIR, UNPLACED, NO_REACH]
+    cells = [counts[tile.number] for tile in tiles] + [counts[each] for each in (OTHER_TILE, MIXED_PAIR, UNPLACED, NO_REACH)]
+    routed = sum(counts[tile.number] for tile in tiles)
+    lines = ["", "the rule decided for tileseq_demux 2.0: a pair goes to the tile of its group that it lies in, if both "
+             "mates lie in the same place and tileseq_mut's own test passes for that tile:",
+             "  " + "".join(f"{head:>{width}}" for head in heads), "  " + "".join(f"{cell:>{width},}" for cell in cells),
+             f"routed by this rule: {routed:,}; the current rule of tileseq_demux does not assign {extra:,} of them (the "
+             f"extra pairs of a run of 2.0), and assigns {elsewhere_today:,} to another tile (expected 0)"]
+    if elsewhere:
+        lines.append("lying in a tile outside the group: " + ", ".join(
+            f"tile {label} {count:,}" for label, count in sorted(elsewhere.items(), key=lambda item: -item[1])))
+    return lines
 
 
 def sweep(sheet, group_tiles, pairs, floors, region_test=False):
@@ -179,7 +236,7 @@ def report(sheet, sample, names, first_alignments, second_alignments, floors, re
         named = lambda label: f"tile {label}" if label.isdigit() else label
         lines += ["", f"at floor {first_floor}%, the pairs sent to a tile lie mostly in: " + ", ".join(
             f"{named(label)} {count:,}" for label, count in sorted(placed.items(), key=lambda item: -item[1]))]
-    return lines
+    return lines + decided_section(sheet, tiles, pairs, classifier)
 
 
 def main(argv=None):
