@@ -150,6 +150,89 @@ class ClassificationTests(ExplainTestCase):
         self.assertIn("in the group of samples 97, 193", shown)
 
 
+class MatesTogetherTests(ExplainTestCase):
+    """Which mate fails, and whether the two mates together would cover the minimum (tile 12: CDS 1117-1188, minimum 64)."""
+
+    def test_two_short_fragments_fail_in_both_mates_and_do_not_cover_the_tile_together(self):
+        self.add("short", (1204, "70M81S", 151), (1204, "70M81S", 151))
+        _, shown, _ = self.run_tool()
+        self.assertIn("which mate fails, of the 1 pairs explained: both mates 1", shown)
+        self.assertIn("together cover at least 64 positions of tile 12: 0 of 1", shown)
+
+    def test_a_complete_r1_with_a_clipped_r2_is_a_failure_of_r2_only_that_the_pair_would_survive(self):
+        self.add("clipped_r2", (1204, "120M31S", 151), (1242, "81M70S", 151))
+        _, shown, _ = self.run_tool()
+        self.assertIn("R2 covers 57 positions of tile 12, fewer than the 64 needed: 1", shown)
+        self.assertIn("which mate fails, of the 1 pairs explained: R2 only 1", shown)
+        self.assertIn("together cover at least 64 positions of tile 12: 1 of 1", shown)
+
+    def test_a_complete_r2_with_a_clipped_r1_is_a_failure_of_r1_only(self):
+        self.add("clipped_r1", (1204, "70M81S", 151), (1204, "120M31S", 151))
+        _, shown, _ = self.run_tool()
+        self.assertIn("which mate fails, of the 1 pairs explained: R1 only 1", shown)
+
+    def test_two_partial_mates_that_do_not_overlap_cover_the_tile_together(self):
+        self.add("halves", (1227, "34M117S", 151), (1261, "38M113S", 151))            # CDS 1117-1150 and 1151-1188
+        _, shown, _ = self.run_tool()
+        self.assertIn("which mate fails, of the 1 pairs explained: both mates 1", shown)
+        self.assertIn("together cover at least 64 positions of tile 12: 1 of 1", shown)
+
+    def test_a_mate_that_ends_early_in_the_tile_does_not_reach_far_enough(self):
+        self.add("early", (1227, "72M79S", 151), (1177, "72M", 72))            # CDS 1067 to 1138: 22 of the tile
+        _, shown, _ = self.run_tool()
+        self.assertIn("R2 does not reach far enough into tile 12: 1", shown)
+        self.assertIn("R2 covers 22 positions of tile 12, fewer than the 64 needed: 1", shown)
+
+    def test_positions_beyond_the_end_of_the_tile_do_not_count_towards_the_pair(self):
+        self.add("past", (1270, "100M51S", 151), (1270, "100M51S", 151))             # CDS 1160 to 1259: 29 inside the tile
+        _, shown, _ = self.run_tool()
+        self.assertIn("together cover at least 64 positions of tile 12: 0 of 1", shown)
+
+    def test_two_mates_over_the_same_positions_are_not_counted_twice(self):
+        self.add("same", (1227, "34M117S", 151), (1227, "34M117S", 151))              # 34 positions, not 68
+        _, shown, _ = self.run_tool()
+        self.assertIn("together cover at least 64 positions of tile 12: 0 of 1", shown)
+
+    def test_exactly_the_minimum_together_is_enough(self):
+        self.add("edge", (1227, "64M87S", 151), (1227, "10M141S", 151))               # R1 alone has 64; R2 fails
+        _, shown, _ = self.run_tool()
+        self.assertIn("which mate fails, of the 1 pairs explained: R2 only 1", shown)
+        self.assertIn("together cover at least 64 positions of tile 12: 1 of 1", shown)
+
+    def test_the_kinds_of_failure_are_counted_over_all_the_pairs_explained(self):
+        self.add("a", (1204, "70M81S", 151), (1204, "70M81S", 151))
+        self.add("b", (1204, "70M81S", 151), (1204, "70M81S", 151))
+        self.add("c", (1204, "120M31S", 151), (1242, "81M70S", 151))
+        self.add("good", (1227, "72M79S", 151), (1227, "72M", 72))
+        _, shown, _ = self.run_tool()
+        self.assertIn("which mate fails, of the 3 pairs explained: both mates 2, R2 only 1", shown)
+        self.assertIn("together cover at least 64 positions of tile 12: 1 of 3", shown)
+
+    def test_pairs_with_a_mate_that_did_not_align_are_not_in_these_counts(self):
+        self.add("lost", (1227, "72M79S", 151), None)
+        self.add("short", (1204, "70M81S", 151), (1204, "70M81S", 151))
+        _, shown, _ = self.run_tool()
+        self.assertIn("of the 1 pairs explained", shown)
+
+
+class CoveredTogetherTests(unittest.TestCase):
+    def test_separate_intervals_are_added(self):
+        self.assertEqual(TOOL.covered_together([(1, 10), (21, 30)]), 20)
+
+    def test_overlapping_intervals_are_counted_once(self):
+        self.assertEqual(TOOL.covered_together([(1, 10), (6, 15)]), 15)
+
+    def test_an_interval_inside_another_adds_nothing(self):
+        self.assertEqual(TOOL.covered_together([(1, 20), (5, 10)]), 20)
+
+    def test_the_order_of_the_intervals_does_not_matter(self):
+        self.assertEqual(TOOL.covered_together([(21, 30), (1, 10), (6, 15)]), 25)
+
+    def test_an_empty_interval_covers_nothing(self):
+        self.assertEqual(TOOL.covered_together([(10, 5), (1, 3)]), 3)
+        self.assertEqual(TOOL.covered_together([]), 0)
+
+
 class InputTests(ExplainTestCase):
     def test_a_sample_that_is_in_no_group_is_an_error(self):
         self.add("good", (1227, "72M79S", 151), (1227, "72M", 72))
