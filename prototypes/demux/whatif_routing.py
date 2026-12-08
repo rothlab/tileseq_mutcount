@@ -30,7 +30,8 @@ With --region the rule adds a test of where the pair lies: a pair that lies most
 of the group's goes to no tile, however much of the group's tile it covers, and the column "elsewhere" is called "neighbour"
 and counts those pairs, which are then not in the "to tile" columns. This separates the reads of a neighbouring tile from
 the short products of the tile itself, which a floor cannot do: both cover part of the tile, but the products lie in it.
-Below the table, the tiles that the flagged pairs lie in are listed, for the first floor.
+Below the table, for the first floor, the tiles that the flagged pairs lie in are listed, and where the pairs that are
+sent to a tile lie: in which tile, or "mixed" when the two mates lie in different places, which only a pooled library has.
 
 The table says what changes, not what is right: "short" and "far" are the pairs for which a rule would still change
 tileseq_mut's answer; "elsewhere" is the price of a low floor. It writes no file.
@@ -104,23 +105,25 @@ def route(first, second, tiles, cds_start, min_cover, floor, regions=None, group
 
 
 def sweep(sheet, group_tiles, pairs, floors, region_test=False):
-    """{floor: (Counter of outcomes and tile numbers, Counter of the tiles that the flagged pairs lie in)}. A flagged pair is
-    one that would go to a tile of the group but lies mostly in another tile of the sheet: with the region test it is
-    left out (NEIGHBOUR), without it it is counted as routed and only flagged."""
+    """{floor: (outcomes and tile numbers, the tiles that the flagged pairs lie in, where the routed pairs lie)}, each a
+    Counter. A flagged pair would go to a tile of the group but lies mostly in another tile of the sheet: with the region
+    test it is left out (NEIGHBOUR), without it it is counted as routed and only flagged."""
     regions = RegionMap(list(sheet.tiles.values()), sheet.cds_start)
     group_numbers = {tile.number for tile in group_tiles}
     results = {}
     for floor in floors:
-        counts, flagged = Counter(), Counter()
+        counts, flagged, placed = Counter(), Counter(), Counter()
         for first, second in pairs:
             outcome, tile = route(first, second, group_tiles, sheet.cds_start, sheet.min_cover, floor,
                                   regions if region_test else None, group_numbers)
             counts[tile if outcome == ROUTED else outcome] += 1
+            if outcome == ROUTED:
+                placed[regions.of_pair(first, second)] += 1
             if outcome == NEIGHBOUR or (outcome == ROUTED and not region_test):
                 label = lies_elsewhere(regions, first, second, group_numbers)
                 if label:
                     flagged[label] += 1
-        results[floor] = (counts, flagged)
+        results[floor] = (counts, flagged, placed)
     return results
 
 
@@ -163,15 +166,19 @@ def report(sheet, sample, names, first_alignments, second_alignments, floors, re
     last = "neighbour" if region_test else "elsewhere"
     lines.append(f"  {'floor':>6} " + "".join(f"{head:>{width}}" for head in heads) + f"{last:>{width + 2}}")
     results = sweep(sheet, tiles, pairs, floors, region_test)
-    for floor, (counts, flagged) in results.items():
+    for floor, (counts, flagged, _) in results.items():
         cells = [counts[tile.number] for tile in tiles] + [counts[TIE], counts[SHORT], counts[FAR], counts[NO_TEST]]
         shown = "".join(f"{cell:>{width},}" for cell in cells)
         lines.append(f"  {str(floor) + '%':>6} {shown}{sum(flagged.values()):>{width + 2},}")
-    first_floor, (_, flagged) = next(iter(results.items()))
+    first_floor, (_, flagged, placed) = next(iter(results.items()))
     if flagged:
         where = ", ".join(f"tile {label} {count:,}" for label, count in sorted(flagged.items(), key=lambda item: -item[1]))
         what = "left out because they lie mostly in" if region_test else "routed although they lie mostly in"
         lines += ["", f"at floor {first_floor}%, the pairs {what} a tile outside the group: {where}"]
+    if placed:
+        named = lambda label: f"tile {label}" if label.isdigit() else label
+        lines += ["", f"at floor {first_floor}%, the pairs sent to a tile lie mostly in: " + ", ".join(
+            f"{named(label)} {count:,}" for label, count in sorted(placed.items(), key=lambda item: -item[1]))]
     return lines
 
 

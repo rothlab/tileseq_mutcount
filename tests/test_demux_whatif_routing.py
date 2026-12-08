@@ -202,6 +202,36 @@ class RegionTests(WhatIfTestCase):
         self.assertNotIn("outside the group", self.run_tool()[1])
 
 
+class PlacedTests(WhatIfTestCase):
+    """Where the pairs that are sent to a tile lie, which says whether they are in one place or spread over two."""
+    CHIMERA = ((1227, "72M79S", 151), (114, "36M", 36))      # R1 in tile 12, R2 in tile 1: they lie in different places
+
+    def test_pairs_that_lie_in_their_tile_are_listed_by_tile(self):
+        self.add("a", FULL, FULL)
+        self.add("b", SHORT, SHORT)
+        self.assertIn("the pairs sent to a tile lie mostly in: tile 12 2", self.run_tool()[1])
+
+    def test_a_pair_whose_mates_lie_in_different_places_is_listed_as_mixed_and_is_still_routed(self):
+        self.add("chimera", *self.CHIMERA)
+        code, shown, _ = self.run_tool(floors=["0"], extra=["--region"])
+        self.assertEqual(code, 0)
+        self.assertIn("the pairs sent to a tile lie mostly in: mixed 1", shown)
+        self.assertEqual(sum(self.table(shown)["0"][:2]), 1)
+
+    def test_the_line_is_for_the_first_floor_given(self):
+        self.add("a", SHORT, SHORT)                                       # 47 of 64: routed at 0% and not at 75%
+        self.assertNotIn("sent to a tile lie mostly in", self.run_tool(floors=["75", "0"])[1])
+        self.assertIn("at floor 0%, the pairs sent to a tile lie mostly in: tile 12 1", self.run_tool(floors=["0", "75"])[1])
+
+    def test_nothing_is_listed_when_no_pair_is_sent_to_a_tile(self):
+        self.add("a", FAR, FAR)
+        self.assertNotIn("sent to a tile", self.run_tool()[1])
+
+    def test_neighbour_pairs_are_not_listed_among_the_pairs_sent_to_a_tile_with_the_region_test(self):
+        self.add("a", NEIGHBOUR, NEIGHBOUR)
+        self.assertNotIn("sent to a tile", self.run_tool(extra=["--region"])[1])
+
+
 class RegionUnitTests(unittest.TestCase):
     class Regions:
         def __init__(self, label):
