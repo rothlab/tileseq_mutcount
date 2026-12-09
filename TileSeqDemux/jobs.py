@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from TileSeqDemux import naming
 from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
-from TileSeqDemux.classify import OFF_TILE, POLICIES, PairClassifier, Tally
+from TileSeqDemux.classify import OFF_TILE, POLICIES, RULES, STRICT, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
@@ -107,6 +107,7 @@ class RunSettings:
     threads: int = 1                    # for each bowtie2 process; there are two for a job
     min_cover: Optional[float] = None
     ambiguous: str = "drop"
+    tile_rule: str = STRICT             # which rule says what a tile a pair: see classify.RULES
     keep_tmp: bool = False              # keep the .tmp files of a job that failed, for looking at
     both_strands: bool = False          # align both strands, like tileseq_mut -rc
     bowtie2: str = "bowtie2"
@@ -116,11 +117,11 @@ class RunSettings:
 
     def details(self, context=None):
         return {"threads": self.threads, "min_cover": self.min_cover, "ambiguous": self.ambiguous,
-                "choices": ", ".join(sorted(POLICIES))}
+                "choices": ", ".join(sorted(POLICIES)), "tile_rule": self.tile_rule, "rules": ", ".join(RULES)}
 
 
 SETTINGS_RULES = RuleSet(
-    details=("threads", "min_cover", "ambiguous", "choices"),
+    details=("threads", "min_cover", "ambiguous", "choices", "tile_rule", "rules"),
     rules=[
         Rule("threads_below_one", "threads must be at least 1, not {threads}",
              lambda settings, context: settings.threads < 1, REPORTS),
@@ -128,6 +129,8 @@ SETTINGS_RULES = RuleSet(
              lambda settings, context: settings.min_cover is not None and not 0 < settings.min_cover <= 1, REPORTS),
         Rule("unknown_ambiguous", "ambiguous must be one of {choices}, not {ambiguous!r}",
              lambda settings, context: settings.ambiguous not in POLICIES, REPORTS),
+        Rule("unknown_tile_rule", "tile_rule must be one of {rules}, not {tile_rule!r}",
+             lambda settings, context: settings.tile_rule not in RULES, REPORTS),
     ])
 
 
@@ -197,6 +200,7 @@ def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_til
         "tiles": {number: [tile.start_aa, tile.end_aa] for number, tile in sheet.tiles.items()},
         "min_cover": effective_min_cover(sheet, settings),
         "ambiguous": settings.ambiguous,
+        "tile_rule": settings.tile_rule,
         "both_strands": settings.both_strands,
         "off_tile": off_tile,
         "bowtie2": bowtie2_version,
@@ -307,7 +311,7 @@ class DemuxJob:
         tiles = [sheet.tile_of(member) for member in group.members]
         self._tile_numbers = [tile.number for tile in tiles]
         self._classifier = PairClassifier(tiles, sheet.cds_start, effective_min_cover(sheet, settings), settings.ambiguous,
-                                          regions=list(sheet.tiles.values()))
+                                          regions=list(sheet.tiles.values()), tile_rule=settings.tile_rule)
 
     def run(self):
         """Do the pass and return a JobResult, or raise."""
@@ -489,8 +493,8 @@ class DemuxJobManager:
         pending = [job for job in self.plan.jobs if job not in done]
         self.folder.update_run_record(bowtie2=self._bowtie2_version, settings={
             "threads": self.settings.threads, "min_cover": effective_min_cover(self.sheet, self.settings),
-            "ambiguous": self.settings.ambiguous, "both_strands": self.settings.both_strands,
-            "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
+            "ambiguous": self.settings.ambiguous, "tile_rule": self.settings.tile_rule,
+            "both_strands": self.settings.both_strands, "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
                       len(pending), len(done), self._bowtie2_version)
         results = [self._run_one(job) for job in pending]

@@ -19,7 +19,7 @@ import sys
 
 from TileSeqDemux import __version__
 from TileSeqDemux.align import AlignerError
-from TileSeqDemux.classify import POLICIES
+from TileSeqDemux.classify import POLICIES, RULES, STRICT
 from TileSeqDemux.jobs import LOGGER_NAME, DemuxJobManager, JobFailed, RunCancelled, RunSettings, SettingsError
 from TileSeqDemux.output import AlreadyComplete, OutputFolder, OutputFolderError, OutputPlan, PlanError, RunMode
 from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher, repository_state
@@ -182,7 +182,12 @@ class DemuxLauncher:
                             help="threads for each bowtie2 process; there are two for a job")
         parser.add_argument("--min-cover", type=float, help="override the sheet's Minimum coverage")
         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
-                            help="what to do with pairs that pass the test of two tiles (default: drop)")
+                            help="what to do with pairs that pass the test of two tiles (default: drop; only the strict "
+                                 "tile rule has such pairs)")
+        parser.add_argument("--tile-rule", choices=RULES, default=STRICT,
+                            help="what says which tile takes a pair: strict (each mate must overlap the tile by the "
+                                 "minimum coverage, as in 1.x) or lies-in (the pair goes to the tile it lies in, if "
+                                 "tileseq_mut's own test passes for it); default: strict")
         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
         parser.add_argument("--off-tile", action="store_true",
                             help="also write the pairs that fit none of the tiles, to off_tile/ (default: only count them)")
@@ -262,6 +267,7 @@ class DemuxLauncher:
             return
         folder = OutputFolder(args.output, plan)
         settings = RunSettings(threads=args.threads, min_cover=args.min_cover, ambiguous=args.ambiguous,
+                               tile_rule=args.tile_rule,
                                keep_tmp=args.keep_tmp, both_strands=args.rc, bowtie2=args.bowtie2,
                                bowtie2_build=args.bowtie2_build, verify_all=args.verify_all, tool_version=__version__)
         checker = None if args.skip_verify else IntegrityChecker(folder.path)

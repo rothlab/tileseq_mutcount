@@ -38,6 +38,8 @@ STRANDS = {False: "R1 forward strand only, R2 reverse strand only (as tileseq_mu
            True: "both strands for both mates (--rc, as tileseq_mut -rc)"}
 AMBIGUOUS_TEXT = {"drop": "dropped, written to no tile", "both": "written to every tile that takes them"}
 OFF_TILE_TEXT = {True: f"written to {naming.OFF_TILE_FOLDER}/", False: "counted, not written"}
+TILE_RULE_TEXT = {classify.STRICT: "strict: each mate must overlap the tile by the minimum coverage",
+                  classify.LIES_IN: "lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes"}
 UNASSIGNED_CATEGORIES = (classify.R1_UNMAPPED, classify.R2_UNMAPPED, classify.BOTH_UNMAPPED, classify.OFF_TILE,
                          classify.AMBIGUOUS)
 REGION_MEANING = {classify.MIXED: "the two mates lie in different places",
@@ -389,7 +391,8 @@ class RunFinisher:
                 ("bowtie2", first.get("fingerprint", {}).get("components", {}).get("bowtie2", UNKNOWN)),
                 ("generated", _timestamp()), ("parameter sheet", self._sheet_path() or UNKNOWN),
                 ("raw FASTQ folder", self.raw_folder), ("strands", STRANDS[self.settings.both_strands]),
-                ("minimum coverage", cover), ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous]),
+                ("minimum coverage", cover), ("tile rule", TILE_RULE_TEXT[self.settings.tile_rule]),
+                ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous]),
                 ("off-tile pairs", OFF_TILE_TEXT[self.plan.has_off_tile])]
 
     def _run_record(self, records, repository, result):

@@ -131,6 +131,22 @@ class FlagTests(CliTestCase):
         self.run_command("--ambiguous", "both")
         self.assertEqual(self.run_record()["settings"]["ambiguous"], "both")
 
+    def test_the_tile_rule_is_strict_unless_asked(self):
+        self.run_command()
+        self.assertEqual(self.run_record()["settings"]["tile_rule"], "strict")
+
+    def test_tile_rule_reaches_the_run_record_and_the_manifest(self):
+        code, _, _ = self.run_command("--tile-rule", "lies-in")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_record()["settings"]["tile_rule"], "lies-in")
+        self.assertIn("# tile rule: lies-in", self.manifest_text())
+
+    def test_an_unknown_tile_rule_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                C.DemuxLauncher().build_parser().parse_args(self.command("--tile-rule", "loose"))
+        self.assertEqual(caught.exception.code, 2)
+
     def test_checksums_reach_the_manifest(self):
         self.run_command("--checksums")
         self.assertIn("r1_sha256", self.manifest_text())

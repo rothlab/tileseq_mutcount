@@ -7,17 +7,26 @@
     Tally            counts the pairs of a job by category and by tile
 
 tileseq_mut keeps a read if it ends far enough into a tile. That test looks only at where a read ends, so a read from a
-tile further downstream also passes it. Two tiles that share one index make that a real problem, so a mate must also
-overlap the tile by at least the minimum mapped length. The arithmetic is tileseq_mut's (count_mut.py): a tile covers
-CDS positions begins to ends, and a mate has to cover min_map of them, where min_map is the minimum coverage times the
-tile's length, rounded up.
+tile further downstream also passes it. Two tiles that share one index make that a real problem, so something more
+than that test is needed to say which of them a pair belongs to. The arithmetic is tileseq_mut's (count_mut.py): a tile
+covers CDS positions begins to ends, and a mate has to cover min_map of them, where min_map is the minimum coverage
+times the tile's length, rounded up.
 
-Categories: assigned:<tile>, r1_unmapped, r2_unmapped, both_unmapped, off_tile (no tile takes both mates) and
-ambiguous (more than one does; dropped by default, or written to every tile that takes it).
+Two rules say which tile takes a pair (RULES). With `strict`, the rule of tileseq_demux 1.x, a mate must also overlap the
+tile by at least the minimum mapped length, so a tile takes a pair only if both mates pass both tests. With `lies-in` the
+pair goes to the tile it lies in, if that is a tile of the job: both mates lie in the same place (the tile of the sheet
+that each overlaps most) and pass tileseq_mut's own test for that tile, whatever they cover of it. Which reads count is
+then left to tileseq_mut, for pooled and unpooled samples alike. The demultiplexer only says which tile of the job a pair
+belongs to, and sets aside the pairs that belong to none.
+
+Categories: assigned:<tile>, r1_unmapped, r2_unmapped, both_unmapped, off_tile (no tile takes the pair) and ambiguous
+(more than one tile takes it, which only the strict rule can do; dropped by default, or written to every tile that takes it).
 
 An off-tile pair is also described: its region is the sheet tile each mate overlaps most, `mixed` when the mates lie in
-different places, or `outside_tiles`. The region is a label for the report. It never changes a pair's category or the
-files it is written to, and what an off-tile pair means is left to the person reading the report.
+different places, or `outside_tiles`. With the strict rule the region is a label for the report: it never changes a
+pair's category or the files it is written to. With lies-in it is also the reason the pair was set aside: a tile that is
+not one of the job's (the pair belongs to another sample), `mixed`, `outside_tiles`, or a tile of the job (the pair lies
+in it but fails tileseq_mut's own test).
 
 Standard library only; tiles and alignments are used by their attributes, so nothing here imports another module.
 """
@@ -32,6 +41,11 @@ OFF_TILE = "off_tile"
 AMBIGUOUS = "ambiguous"
 OUTSIDE_TILES = "outside_tiles"     # a region label: the mate overlaps no tile of the sheet
 MIXED = "mixed"                     # a region label: the two mates lie in different places
+STRICT = "strict"                   # the tile rules; see the docstring
+LIES_IN = "lies-in"
+RULES = (STRICT, LIES_IN)
+CACHE_LIMIT = 1 << 20               # the most (position, span) pairs whose region a RegionMap remembers
+
 
 POLICIES = {"drop": lambda hits: (), "both": tuple}      # what to write when more than one tile takes a pair
 
@@ -40,7 +54,7 @@ class Assignment(NamedTuple):
     """Immutable, so the answers that come up for most pairs are made once and shared."""
     category: str
     tiles: Tuple[str, ...] = ()     # the tile numbers whose files the pair is written to
-    region: str = ""                # where an off-tile pair lies, for the report only; empty for every other category
+    region: str = ""                # where an off-tile pair lies, and under lies-in whyh it was set aside; else empty
 
     @property
     def is_assigned(self):
@@ -72,6 +86,10 @@ class TileRule:
         self._minimum = tile.min_map(min_cover)
         self._cds_start = cds_start
 
+    def reaches(self, alignment):
+        """True if the mate ends far enough into the tile: tileseq_mut's test, which counts the whole read."""
+        return alignment.position + alignment.length - self._cds_start >= self._begins + self._minimum
+
     def accepts(self, alignment):
         """True if the mate ends far enough into the tile (tileseq_mut's test) and overlaps it by the minimum."""
         reaches = alignment.position + alignment.length - self._cds_start >= self._begins + self._minimum
@@ -82,13 +100,25 @@ class TileRule:
 
 class RegionMap:
     """Says where on the gene a mate lies. A region is the number of the sheet tile that the mate overlaps most (the
-    lower tile when two overlap it equally), or outside_tiles when it overlaps none. It describes and never decides."""
+    lower tile when two overlap it equally), or outside_tiles when it overlaps none. Under the strict rule it only
+    describes; under lies-in it decides. A mate's region depends only on where it starts and how far it spans, and the
+    same few pairs of numbers come up again and again, so each answer is remembered (up to CACHE_LIMIT of them)."""
 
     def __init__(self, tiles, cds_start):
         self._tiles = sorted(tiles, key=lambda tile: tile.begins)
         self._cds_start = cds_start
+        self._seen = {}
 
     def of_mate(self, alignment):
+        key = (alignment.position, alignment.span)
+        region = self._seen.get(key)
+        if region is None:
+            if len(self._seen) >= CACHE_LIMIT:
+                self._seen.clear()
+            region = self._seen[key] = self._place(alignment)
+        return region
+
+    def _place(self, alignment):
         first = alignment.position - self._cds_start + 1
         last = first + alignment.span - 1
 
@@ -106,25 +136,47 @@ class RegionMap:
 
 class PairClassifier:
     """Puts read pairs into categories. `tiles` are the tiles of one job, each with number, begins, ends and
-    min_map(cover); `ambiguous` is "drop" or "both". `regions`, if given, are all the tiles of the sheet; they only
-    label off-tile pairs and change nothing else."""
+    min_map(cover); `ambiguous` is "drop" or "both" and matters only to the strict rule. `regions` are all the tiles of
+    the sheet: with the strict rule they are optional and only label off-tile pairs; the lies-in rule needs them,
+    because it decides by them. `tile_rule` is one of RULES."""
 
-    def __init__(self, tiles, cds_start, min_cover, ambiguous="drop", regions=None):
+    def __init__(self, tiles, cds_start, min_cover, ambiguous="drop", regions=None, tile_rule=STRICT):
         if ambiguous not in POLICIES:
             raise ValueError(f"ambiguous must be one of {sorted(POLICIES)}, not {ambiguous!r}")
+        if tile_rule not in RULES:
+            raise ValueError(f"tile_rule must be one of {list(RULES)}, not {tile_rule!r}")
+        if tile_rule == LIES_IN and regions is None:
+            raise ValueError("the lies-in rule needs the regions: all the tiles of the sheet")
         self._rules = [TileRule(tile, cds_start, min_cover) for tile in tiles]
         self._regions = RegionMap(regions, cds_start) if regions is not None else None
         self._assignments = {rule.number: Assignment(ASSIGNED + rule.number, (rule.number,)) for rule in self._rules}
         self._policy = POLICIES[ambiguous]
         self._outcomes = (self._off_tile, self._assigned, self._ambiguous)       # for no tile, one tile, several tiles
+        self._by_number = {rule.number: rule for rule in self._rules}
+        self._set_aside = {}                    # the off-tile Assignment of each region, made once (lies-in)
+        self._decide = self._strict if tile_rule == STRICT else self._lies_in
 
     def classify(self, first, second):
         """The Assignment for a pair, given the Alignment of each mate or None where a mate did not align."""
         unmapped = _UNMAPPED[UnmappedMates(r1=first is None, r2=second is None)]
         if unmapped:
             return unmapped
+        return self._decide(first, second)
+
+    def _strict(self, first, second):
         hits = [rule.number for rule in self._rules if rule.accepts(first) and rule.accepts(second)]
         return self._outcomes[min(len(hits), 2)](hits, first, second)
+
+    def _lies_in(self, first, second):
+        """The tile the pair lies in, if it is one of the job's and tileseq_mut's own test passes for both mates."""
+        region = self._regions.of_pair(first, second)
+        rule = self._by_number.get(region)
+        if rule is not None and rule.reaches(first) and rule.reaches(second):
+            return self._assignments[region]
+        assignment = self._set_aside.get(region)
+        if assignment is None:
+            assignment = self._set_aside[region] = Assignment(OFF_TILE, (), region)
+        return assignment
 
     def _off_tile(self, hits, first, second):
         if self._regions is None:

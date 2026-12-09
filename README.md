@@ -435,7 +435,8 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
 | `-o`, `--output` | the folder to make; it must not be the FASTQ folder |
 | `--threads N` | threads for each bowtie2 process; there are two for a job (default 1) |
 | `--min-cover C` | override the sheet's `Minimum coverage` |
-| `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`) |
+| `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`; only the `strict` tile rule has such pairs) |
+| `--tile-rule {strict,lies-in}` | what says which tile takes a pair: `strict`, the rule of 1.x (each mate must overlap the tile by the minimum coverage), or `lies-in` (the pair goes to the tile it lies in, if `tileseq_mut`'s own test passes for it); default `strict` |
 | `--rc` | align both strands for both mates, like `tileseq_mut -rc` (see below) |
 | `--off-tile` | also write the pairs that fit none of the tiles, to `off_tile/`; without it they are only counted |
 | `--resume` | finish an unfinished run, redoing only what is not complete |
