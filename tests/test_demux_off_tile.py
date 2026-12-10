@@ -1,19 +1,21 @@
 # These tests were generated with Claude (Anthropic) and then reviewed, edited and run by the maintainers.
 """
-Tests for the off-tile output (ticket 1.8): the pairs for which both mates aligned to the gene but that pass no tile's test
-are written, when --off-tile is given, to an R1 and an R2 file for each index group, in the folder off_tile/ of the
-output.
+Tests for the off-tile output (tickets 1.8 and 2.3): the pairs that go to no tile file (those that fit no tile, those with
+an unmapped mate, and the ambiguous pairs that are dropped) are written, unless --no-off-tile is given, to an R1 and an R2
+file for each index group, in the folder off_tile/ of the output.
 
 They cover the plan (names, kinds, the dry run), a run through the job manager (what is written, that the tile files are not
 changed by it, what a failed job leaves and what --resume and --force do with the files) and the whole command (the manifest
-table, the checksums, the header line). They use the stand-in for bowtie2 (standin_aligner.py): in its cases, job 97 has one
-off-tile pair, called "off", and job 98 has none.
+table, the checksums, the header line). They use the stand-in for bowtie2 (standin_aligner.py): in its cases, job 97 has four
+pairs that go to no tile, "off" (it fits no tile) and "u1", "u2" and "u3" (unmapped mates), and job 98 has none.
 
 Run with:  python -m pytest tests/test_demux_off_tile.py -v     (from the repository root)
 Without pytest: python -m unittest discover -s tests -p "test_demux_*.py"
 """
+import contextlib
 import gzip
 import hashlib
+import io
 import os
 import shutil
 import unittest
@@ -25,7 +27,7 @@ from TileSeqDemux import jobs as J
 from TileSeqDemux import naming
 from TileSeqDemux import output as O
 from TileSeqDemux import report as R
-from TileSeqDemux.classify import Assignment, OFF_TILE, Tally
+from TileSeqDemux.classify import AMBIGUOUS, Assignment, OFF_TILE, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqPairReader, ReadPair, TileOutputs
 from TileSeqDemux.sheet import SheetReader
 from test_demux_cli import CliTestCase
@@ -40,6 +42,7 @@ def basenames(names):
 
 OFF_97 = [os.path.join("off_tile", f"97_S97_off_tile_R{mate}_001.fastq.gz") for mate in (1, 2)]
 OFF_98 = [os.path.join("off_tile", f"98_S98_off_tile_R{mate}_001.fastq.gz") for mate in (1, 2)]
+NO_TILE_97 = ["off", "u1", "u2", "u3"]               # the pairs of job 97 that go to no tile, in the order of the raw file
 RAW_NAMES = ["97_S97_R1_001.fastq.gz", "97_S97_R2_001.fastq.gz", "98_S98_R1_001.fastq.gz", "98_S98_R2_001.fastq.gz"]
 
 
@@ -103,8 +106,8 @@ class PlanTests(unittest.TestCase):
 
     def test_the_dry_run_says_where_the_off_tile_pairs_go(self):
         shown = self.plan(off_tile=True).describe()
-        self.assertIn(f"  and the pairs that fit none of its tiles to {OFF_97[0]}, {OFF_97[1]}", shown)
-        self.assertFalse([line for line in self.plan().describe() if "fit none" in line])
+        self.assertIn(f"  and the pairs that go to no tile to {OFF_97[0]}, {OFF_97[1]}", shown)
+        self.assertFalse([line for line in self.plan().describe() if "go to no tile" in line])
 
     def test_the_plan_survives_being_written_and_read_back(self):
         plan = self.plan(off_tile=True)
@@ -130,10 +133,10 @@ class OffTileRunTestCase(RunTestCase):
 
 
 class JobTests(OffTileRunTestCase):
-    def test_the_pair_that_fits_no_tile_is_in_the_off_tile_files_of_its_job(self):
+    def test_the_pairs_that_go_to_no_tile_are_in_the_off_tile_files_of_their_job_in_the_order_of_the_raw_file(self):
         self.run_new()
-        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
-        self.assertEqual(self.read_names(self.path(OFF_97[1])), ["off"])
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
+        self.assertEqual(self.read_names(self.path(OFF_97[1])), NO_TILE_97)
 
     def test_a_job_with_no_such_pair_still_has_its_two_files_and_they_are_empty(self):
         self.run_new()
@@ -144,12 +147,31 @@ class JobTests(OffTileRunTestCase):
         self.run_new()
         for mate, name in enumerate(OFF_97, 1):
             raw = records(os.path.join(self.raw, f"97_S97_R{mate}_001.fastq.gz"))
-            self.assertEqual(records(self.path(name)), [record for record in raw if record.startswith("@off__")])
+            self.assertEqual(records(self.path(name)), [record for record in raw if record.startswith(
+                tuple(f"@{label}__" for label in NO_TILE_97))])
 
-    def test_only_the_off_tile_category_is_written_to_them(self):
+    def test_no_pair_that_goes_to_a_tile_is_written_to_them(self):
         self.run_new()
-        # job 97 has unmapped pairs as well, and they are not in it
-        self.assertEqual(len(records(self.path(OFF_97[0]))), 1)
+        names = self.read_names(self.path(OFF_97[0]))
+        self.assertFalse([name for name in names if name.startswith("t")])         # t1a, t1b, t1c, t12a, t12b
+        self.assertEqual(len(names), 4)
+
+    def test_an_ambiguous_pair_that_is_dropped_goes_to_them_and_one_that_is_written_to_tiles_does_not(self):
+        real = PairClassifier.classify
+
+        def classify(classifier, first, second):
+            assignment = real(classifier, first, second)
+            if assignment.category == OFF_TILE:
+                return Assignment(AMBIGUOUS)                         # the pair "off" is now ambiguous, and dropped
+            if assignment.category == "assigned:12":
+                return Assignment(AMBIGUOUS, ("1", "12"))            # a pair of tile 12 is ambiguous and goes to both tiles
+            return assignment
+
+        with mock.patch.object(PairClassifier, "classify", classify):
+            manager, _ = self.run_new()
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
+        self.assertEqual(self.read_names(self.path(FILES_97[0])), ["t1a", "t1b", "t1c", "t12a", "t12b"])
+        self.assertEqual(manager.folder.read_job_record("97")["tally"]["no_tile"], 4)
 
     def test_the_tile_files_are_the_same_bytes_with_and_without_the_off_tile_files(self):
         self.run_new()
@@ -167,7 +189,7 @@ class JobTests(OffTileRunTestCase):
         manager, _ = self.run_new()
         record = manager.folder.read_job_record("97")
         self.assertEqual(sorted(record["off_tile_files"]), OFF_97)
-        self.assertEqual({info["pairs"] for info in record["off_tile_files"].values()}, {1})
+        self.assertEqual({info["pairs"] for info in record["off_tile_files"].values()}, {4})
         self.assertEqual(record["off_tile_files"][OFF_97[0]]["size"], os.path.getsize(self.path(OFF_97[0])))
         self.assertEqual(sorted(record["files"]), sorted(FILES_97))
         self.assertEqual(manager.folder.read_job_record("98")["off_tile_files"][OFF_98[0]]["pairs"], 0)
@@ -213,7 +235,7 @@ class FailureAndResumeTests(OffTileRunTestCase):
 
     def test_the_finished_job_keeps_its_off_tile_files(self):
         self.failed_run("98")
-        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
 
     def test_keep_tmp_keeps_the_tmp_files_of_the_failed_job_including_its_off_tile_files(self):
         manager = self.manager(settings=replace(self.settings, keep_tmp=True), check=failing_for("98"))
@@ -292,7 +314,7 @@ class FailureAndResumeTests(OffTileRunTestCase):
     def test_force_with_them_writes_them_again(self):
         self.run_new(off_tile=False)
         self.manager().run(O.RunMode.FORCE)
-        self.assertEqual(self.read_names(self.path(OFF_97[0])), ["off"])
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
 
 
 class IntegrityTests(OffTileRunTestCase):
@@ -309,7 +331,7 @@ class IntegrityTests(OffTileRunTestCase):
         return SimpleNamespace(tiles={}, off_tile=SimpleNamespace(final_names=names, tmp_paths=tmp_paths))
 
     def result(self, off_tile_pairs):
-        return SimpleNamespace(tally={"written": {}, "categories": {"off_tile": off_tile_pairs}})
+        return SimpleNamespace(tally={"written": {}, "no_tile": off_tile_pairs, "categories": {"off_tile": off_tile_pairs}})
 
     def test_new_off_tile_files_with_the_right_count_pass(self):
         paths = self.write_pairs(self.root, "good", 3)
@@ -349,104 +371,127 @@ class IntegrityTests(OffTileRunTestCase):
         manager, _ = self.run_new()
         records = {job: manager.folder.read_job_record(job) for job in manager.plan.jobs}
         records["97"]["off_tile_files"][OFF_97[0]]["pairs"] = 5
-        with self.assertRaisesRegex(R.ReportError, "job 97: its off-tile files hold 5 and 1 pairs, but the job counted 1"):
+        message = "job 97: its off-tile files hold 5 and 4 pairs, but 4 pairs of the job went to no tile"
+        with self.assertRaisesRegex(R.ReportError, message):
             R.Manifest(self.sheet, manager.plan, records, []).render()
 
 
 class CommandTests(CliTestCase):
-    """The whole command. The off-tile files are written only when --off-tile is given."""
+    """The whole command. The off-tile files are written unless --no-off-tile is given."""
 
-    def interrupted_off_tile_run(self):
-        """A run with --off-tile in which job 98 failed, so the folder is unfinished and job 97 is complete."""
+    def interrupted_off_tile_run(self, *options):
+        """A run in which job 98 failed, so the folder is unfinished and job 97 is complete."""
         with mock.patch.object(J.DemuxJobManager, "_run_and_commit", autospec=True, side_effect=self.fail_second_job()):
-            code, _, _ = self.run_command("--off-tile")
+            code, _, _ = self.run_command(*options)
         self.assertEqual(code, 1)
 
-    def test_by_default_the_off_tile_pairs_are_only_counted(self):
+    def test_by_default_the_pairs_that_go_to_no_tile_are_written(self):
         code, _, err = self.run_command()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
+        self.assertEqual(records(self.path(OFF_98[0])), [])
+        categories = {(row["job"], row["category"]): row["pairs"] for row in table_of(self.manifest_text(), "categories")}
+        self.assertEqual(categories[("97", "off_tile")], "1")
+
+    def test_with_no_off_tile_the_pairs_are_only_counted(self):
+        code, _, err = self.run_command("--no-off-tile")
         self.assertEqual((code, err), (0, ""))
         self.assertFalse(os.path.exists(self.path("off_tile")))
         categories = {(row["job"], row["category"]): row["pairs"] for row in table_of(self.manifest_text(), "categories")}
         self.assertEqual(categories[("97", "off_tile")], "1")
 
-    def test_with_the_option_the_command_writes_the_off_tile_files(self):
-        code, _, err = self.run_command("--off-tile")
+    def test_the_option_of_1_1_still_works_and_says_that_it_does_nothing(self):
+        code, shown, err = self.run_command("--off-tile")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(records(self.path(OFF_97[0]))), 1)
-        self.assertEqual(records(self.path(OFF_98[0])), [])
+        self.assertIn("warning: --off-tile does nothing now", shown)
+        self.assertEqual(self.read_names(self.path(OFF_97[0])), NO_TILE_97)
+
+    def test_there_is_no_such_warning_without_it(self):
+        _, shown, _ = self.run_command()
+        self.assertNotIn("--off-tile does nothing", shown)
+
+    def test_the_two_options_together_are_refused(self):
+        parser = __import__("TileSeqDemux.cli", fromlist=["DemuxLauncher"]).DemuxLauncher().build_parser()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                parser.parse_args(self.command("--off-tile", "--no-off-tile"))
+        self.assertEqual(caught.exception.code, 2)
 
     def test_the_off_tile_files_are_not_directly_in_the_folder_that_tileseq_mut_reads(self):
-        self.run_command("--off-tile")
+        self.run_command()
         top_level = [name for name in os.listdir(self.out) if name.endswith(naming.SUFFIX)]
         self.assertFalse([name for name in top_level if "off_tile" in name])
 
-    def test_the_dry_run_shows_the_files_only_with_the_option(self):
+    def test_the_dry_run_shows_the_files_unless_they_are_skipped(self):
+        _, shown, _ = self.run_command("--dry-run", "--no-off-tile")
+        self.assertNotIn("go to no tile", shown)
         _, shown, _ = self.run_command("--dry-run")
-        self.assertNotIn("fit none of its tiles", shown)
-        _, shown, _ = self.run_command("--dry-run", "--off-tile")
-        self.assertIn(f"and the pairs that fit none of its tiles to {OFF_97[0]}, {OFF_97[1]}", shown)
+        self.assertIn(f"and the pairs that go to no tile to {OFF_97[0]}, {OFF_97[1]}", shown)
         self.assertFalse(os.path.exists(self.out))
 
     def test_the_manifest_has_a_row_for_each_job_that_wrote_them(self):
-        self.run_command("--off-tile")
+        self.run_command()
         rows = table_of(self.manifest_text(), "off_tile_files")
         self.assertEqual([(row["job"], row["r1_file"], row["r2_file"], row["pairs"]) for row in rows],
-                         [("97", OFF_97[0], OFF_97[1], "1"), ("98", OFF_98[0], OFF_98[1], "0")])
-        self.assertEqual(rows[0]["percent_of_job"], "11.11")                       # 1 of the 9 pairs of job 97
+                         [("97", OFF_97[0], OFF_97[1], "4"), ("98", OFF_98[0], OFF_98[1], "0")])
+        self.assertEqual(rows[0]["percent_of_job"], "44.44")                       # 4 of the 9 pairs of job 97
         self.assertEqual(int(rows[0]["r1_bytes"]), os.path.getsize(self.path(OFF_97[0])))
         self.assertEqual(int(rows[0]["r2_bytes"]), os.path.getsize(self.path(OFF_97[1])))
 
-    def test_the_off_tile_pairs_of_the_table_are_the_off_tile_category_of_the_job(self):
-        self.run_command("--off-tile")
-        text = self.manifest_text()
-        categories = {(row["job"], row["category"]): row["pairs"] for row in table_of(text, "categories")}
-        for row in table_of(text, "off_tile_files"):
-            self.assertEqual(row["pairs"], categories[(row["job"], "off_tile")])
-
-    def test_the_manifest_table_is_there_but_empty_without_the_option(self):
+    def test_the_pairs_of_the_table_are_those_that_the_categories_send_to_no_tile(self):
         self.run_command()
+        text = self.manifest_text()
+        categories = {(row["job"], row["category"]): int(row["pairs"]) for row in table_of(text, "categories")}
+        for row in table_of(text, "off_tile_files"):
+            names = ("off_tile", "r1_unmapped", "r2_unmapped", "both_unmapped")
+            sent = sum(categories.get((row["job"], name), 0) for name in names)
+            self.assertEqual(int(row["pairs"]), sent)
+        self.assertEqual(categories[("97", "r1_unmapped")] + categories[("97", "off_tile")], 2)
+
+    def test_the_manifest_table_is_there_but_empty_with_no_off_tile(self):
+        self.run_command("--no-off-tile")
         self.assertEqual(table_of(self.manifest_text(), "off_tile_files"), [])
         self.assertIn("## off_tile_files\njob\tr1_file\tr2_file", self.manifest_text())
 
     def test_the_header_says_whether_the_off_tile_pairs_were_written(self):
-        self.run_command("--off-tile")
-        self.assertIn("# off-tile pairs: written to off_tile/\n", self.manifest_text())
-        shutil.rmtree(self.out)
         self.run_command()
-        self.assertIn("# off-tile pairs: counted, not written\n", self.manifest_text())
+        self.assertIn("# off-tile pairs: every pair that goes to no tile is written to off_tile/\n", self.manifest_text())
+        shutil.rmtree(self.out)
+        self.run_command("--no-off-tile")
+        self.assertIn("# off-tile pairs: not written (--no-off-tile), only counted\n", self.manifest_text())
 
     def test_checksums_cover_the_off_tile_files(self):
-        self.run_command("--off-tile", "--checksums")
+        self.run_command("--checksums")
         rows = table_of(self.manifest_text(), "off_tile_files")
         self.assertEqual(rows[0]["r1_sha256"], sha256(self.path(OFF_97[0])))
         self.assertEqual(rows[0]["r2_sha256"], sha256(self.path(OFF_97[1])))
         self.assertEqual(rows[1]["r1_sha256"], sha256(self.path(OFF_98[0])))
 
     def test_without_checksums_the_table_has_no_checksum_columns(self):
-        self.run_command("--off-tile")
+        self.run_command()
         self.assertNotIn("r1_sha256", self.manifest_text().split("## off_tile_files\n", 1)[1].split("\n", 1)[0])
 
-    def test_the_run_is_otherwise_the_same_with_and_without_the_option(self):
-        self.run_command("--off-tile")
+    def test_the_tile_files_are_the_same_with_and_without_the_off_tile_files(self):
+        self.run_command()
         first = {name: sha256(self.path(name)) for name in FILES_97 + FILES_98}
         shutil.rmtree(self.out)
-        self.run_command()
+        self.run_command("--no-off-tile")
         self.assertEqual({name: sha256(self.path(name)) for name in FILES_97 + FILES_98}, first)
 
     def test_resume_with_the_other_choice_is_refused_in_both_directions_and_says_what_changed(self):
-        self.interrupted_run()
-        code, _, err = self.run_command("--resume", "--off-tile")
+        self.interrupted_off_tile_run("--no-off-tile")
+        code, _, err = self.run_command("--resume")
         self.assertEqual(code, 1)
         self.assertIn("off_tile was false, now true", err)
         shutil.rmtree(self.out)
         self.interrupted_off_tile_run()
-        code, _, err = self.run_command("--resume")
+        code, _, err = self.run_command("--resume", "--no-off-tile")
         self.assertEqual(code, 1)
         self.assertIn("off_tile was true, now false", err)
 
     def test_resume_finishes_the_off_tile_files_of_the_rest(self):
         self.interrupted_off_tile_run()
-        code, out, _ = self.run_command("--resume", "--off-tile")
+        code, out, _ = self.run_command("--resume")
         self.assertEqual(code, 0)
         self.assertIn("run complete: 1 job(s) run now, 1 already complete", out)
         self.assertEqual(sorted(os.listdir(self.path("off_tile"))), basenames(OFF_97 + OFF_98))
@@ -454,19 +499,22 @@ class CommandTests(CliTestCase):
     def test_verify_all_refuses_a_damaged_finished_off_tile_file_that_has_its_size(self):
         self.interrupted_off_tile_run()
         damage_in_the_middle(self.path(OFF_97[0]))
-        code, _, err = self.run_command("--resume", "--off-tile", "--verify-all")
+        code, _, err = self.run_command("--resume", "--verify-all")
         self.assertEqual(code, 1)
         self.assertIn(f"{OFF_97[0]} and {OFF_97[1]} cannot be read", err)
 
-    def test_force_without_the_option_removes_the_off_tile_files_of_the_earlier_run(self):
-        self.run_command("--off-tile")
-        self.assertEqual(self.run_command("--force")[0], 0)
+    def test_force_with_no_off_tile_removes_the_off_tile_files_of_the_earlier_run(self):
+        self.run_command()
+        self.assertEqual(self.run_command("--force", "--no-off-tile")[0], 0)
         self.assertEqual(sorted(os.listdir(self.path("off_tile"))), [])
 
-    def test_the_help_names_the_option_and_says_it_is_off_unless_given(self):
+    def test_the_help_names_both_options_and_the_files_are_on_unless_skipped(self):
         parser = __import__("TileSeqDemux.cli", fromlist=["DemuxLauncher"]).DemuxLauncher().build_parser()
+        self.assertIn("--no-off-tile", parser.format_help())
         self.assertIn("--off-tile", parser.format_help())
-        self.assertFalse(parser.parse_args(self.command()).off_tile)
+        args = parser.parse_args(self.command())
+        self.assertEqual((args.no_off_tile, args.off_tile), (False, False))
+        self.assertTrue(parser.parse_args(self.command("--no-off-tile")).no_off_tile)
         self.assertTrue(parser.parse_args(self.command("--off-tile")).off_tile)
 
 

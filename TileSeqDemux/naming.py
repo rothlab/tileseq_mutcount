@@ -11,7 +11,7 @@ this module, so the rules live in one place. Standard library only.
 import os
 
 SUFFIX = ".fastq.gz"
-OFF_TILE_FOLDER = "off_tile"       # inside the output folder; the pairs that fit none of a job's tiles go here
+OFF_TILE_FOLDER = "off_tile"       # inside the output folder; the pairs that go to none of a job's tile files go here
 
 
 def sample_id(file_name):

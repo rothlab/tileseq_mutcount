@@ -193,7 +193,7 @@ def effective_min_cover(sheet, settings):
 
 def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_tile=False):
     """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]};
-    `off_tile` says whether the job also writes the pairs that fit none of its tiles."""
+    `off_tile` says whether the job also writes the pairs that go to no tile."""
     components = {
         "sequence_sha256": hashlib.sha256(sheet.sequence.encode()).hexdigest(),
         "cds_start": sheet.cds_start,
@@ -353,7 +353,7 @@ class DemuxJob:
             record(assignment)
             for tile in assignment.tiles:
                 write(tile, pair)
-            if keep_off_tile and assignment.category == OFF_TILE:
+            if keep_off_tile and not assignment.tiles:                # a pair that goes to no tile file goes here
                 write(OFF_TILE, pair)
             if count % self.CHECK_EVERY == 0:
                 self._check_in(count, aligners)
@@ -367,7 +367,7 @@ class DemuxJob:
     def _check_counts(tally, outputs):
         expected = dict(tally.written)
         if OFF_TILE in outputs.counts:
-            expected[OFF_TILE] = tally.categories[OFF_TILE]
+            expected[OFF_TILE] = tally.no_tile
         if outputs.counts != expected:
             raise JobCheckError(f"pairs written {outputs.counts} do not agree with pairs counted {expected}")
 
@@ -382,7 +382,7 @@ class DemuxJob:
         """Like _file_sizes, for the files of the off-tile pairs: empty when the job does not write them."""
         if self.files.off_tile is None:
             return {}
-        pairs = tally.categories[OFF_TILE]
+        pairs = tally.no_tile
         return {name: {"size": os.path.getsize(path), "pairs": pairs}
                 for name, path in zip(self.files.off_tile.final_names, self.files.off_tile.tmp_paths)}
 

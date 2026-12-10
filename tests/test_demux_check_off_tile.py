@@ -40,15 +40,16 @@ def write_records(path, items):
 class CheckOffTileTestCase(CliTestCase):
     def setUp(self):
         super().setUp()
-        write_fastq_pair(self.raw, "97", JOB_97_CASES + [("off2", (481, 60), (481, 60))])
+        write_fastq_pair(self.raw, "97", [case for case in JOB_97_CASES if not case[0].startswith("u")]
+                         + [("off2", (481, 60), (481, 60))])          # two pairs that go to no tile: off and off2
 
     def run_and_check(self, *extra):
         self.assertEqual(self.run_command(*extra)[0], 0)
         return self.check()
 
     def generate(self, *extra):
-        """Run the command with --off-tile, which writes the files that these tests are about."""
-        self.assertEqual(self.run_command("--off-tile", *extra)[0], 0)
+        """Run the command, which writes the files that these tests are about."""
+        self.assertEqual(self.run_command(*extra)[0], 0)
 
     def check(self, raw=None, output=None):
         shown, errors = io.StringIO(), io.StringIO()
@@ -80,14 +81,14 @@ class CheckOffTileTestCase(CliTestCase):
 
 class GoodRunTests(CheckOffTileTestCase):
     def test_a_good_run_passes_and_says_how_many_pairs_each_job_has(self):
-        code, shown, errors = self.run_and_check("--off-tile")
+        code, shown, errors = self.run_and_check()
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("job 97: 2 off-tile pairs: PASS", shown)
         self.assertIn("job 98: 0 off-tile pairs: PASS", shown)
         self.assertIn("PASS: 2 job(s) checked", shown)
 
-    def test_a_run_made_without_the_option_has_nothing_to_check(self):
-        code, shown, _ = self.run_and_check()
+    def test_a_run_made_with_no_off_tile_has_nothing_to_check(self):
+        code, shown, _ = self.run_and_check("--no-off-tile")
         self.assertEqual(code, 0)
         self.assertIn("nothing to check", shown)
         self.assertNotIn("PASS:", shown)
@@ -187,7 +188,8 @@ class DamageTests(CheckOffTileTestCase):
 
     def test_only_a_few_differing_pairs_are_named_and_the_rest_are_counted(self):
         self.generate()
-        write_fastq_pair(self.raw, "97", JOB_97_CASES + [(f"off{number}", (481, 60), (481, 60)) for number in range(8)])
+        write_fastq_pair(self.raw, "97", [case for case in JOB_97_CASES if not case[0].startswith("u")]
+                         + [(f"off{number}", (481, 60), (481, 60)) for number in range(8)])
         self.generate("--force")
         self.edit(OFF_R1, lambda items: [item.replace("ACGT", "TTTT", 1) for item in items])
         _, shown, _ = self.check()
@@ -199,7 +201,7 @@ class DamageTests(CheckOffTileTestCase):
         self.change_manifest("97\toff_tile\t2\t", "97\toff_tile\t5\t")
         code, shown, _ = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("lists 2 off-tile pairs in `off_tile_files`, but 5 in `categories`", shown)
+        self.assertIn("lists 2 pairs in `off_tile_files`, but 5 pairs that go to no tile in `categories`", shown)
 
     def test_every_problem_is_reported_and_the_other_job_is_still_checked(self):
         self.generate()
@@ -210,6 +212,40 @@ class DamageTests(CheckOffTileTestCase):
         self.assertIn("job 97: 1 off-tile pairs: 2 problem(s)", shown)             # R1 and R2 each hold 1 pair, not 2
         self.assertRegex(shown, r"job 98: 1 off-tile pairs: \d problem\(s\)")
         self.assertRegex(shown, r"FAIL: \d+ problem\(s\) in 2 job\(s\)")
+
+
+class PairsThatGoToNoTileTests(CheckOffTileTestCase):
+    """The off-tile files hold every pair that goes to no tile: those that fit no tile, those with an unmapped mate, and the
+    ambiguous pairs that were dropped. Here job 97 has the stand-in's own cases: off, and u1, u2, u3 (unmapped mates)."""
+
+    def setUp(self):
+        super().setUp()
+        write_fastq_pair(self.raw, "97", JOB_97_CASES)
+
+    def test_the_unmapped_pairs_are_checked_with_the_others_and_a_good_run_passes(self):
+        self.generate()
+        code, shown, errors = self.check()
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("job 97: 4 off-tile pairs: PASS", shown)
+
+    def test_the_manifest_is_checked_against_the_unmapped_categories_too(self):
+        self.generate()
+        self.change_manifest("97\tr1_unmapped\t1\t", "97\tr1_unmapped\t3\t")
+        code, shown, _ = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("lists 4 pairs in `off_tile_files`, but 6 pairs that go to no tile in `categories`", shown)
+
+    def test_dropped_ambiguous_pairs_are_counted_and_written_ones_are_not(self):
+        self.generate()
+        self.change_manifest("97\tambiguous\t0\t", "97\tambiguous\t3\t")
+        code, shown, _ = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("lists 4 pairs in `off_tile_files`, but 7 pairs that go to no tile in `categories`", shown)
+        self.change_manifest("# ambiguous pairs: dropped, written to no tile",
+                             "# ambiguous pairs: written to every tile that takes them")
+        code, shown, _ = self.check()
+        self.assertEqual(code, 0)
+        self.assertIn("job 97: 4 off-tile pairs: PASS", shown)
 
 
 class UnusableInputTests(CheckOffTileTestCase):

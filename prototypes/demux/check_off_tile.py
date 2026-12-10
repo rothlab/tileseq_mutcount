@@ -5,7 +5,8 @@
 It trusts nothing but the files and the manifest. For every job that wrote off-tile files it checks that:
 
   1. the R1 and the R2 file list the same read IDs in the same order, and as many pairs as the manifest says (the `pairs` of
-     `## off_tile_files`, which must also be the `off_tile` pairs of the job in `## categories`);
+     `## off_tile_files`, which must also be the pairs of the job that go to no tile in `## categories`: `off_tile`,
+     `r1_unmapped`, `r2_unmapped`, `both_unmapped`, and `ambiguous` when the run dropped them);
   2. no pair of them is in a tile file of the same job: a pair is in the tile files or in the off-tile files, never in both;
   3. every record is byte for byte the record of the raw files, and the pairs follow each other in the order of the raw
      files.
@@ -25,6 +26,7 @@ import sys
 
 
 SHOWN = 5       # how many differing pairs are named; the rest are counted
+NO_TILE_CATEGORIES = ("off_tile", "r1_unmapped", "r2_unmapped", "both_unmapped")      # always go to the off-tile files
 
 
 class CheckError(Exception):
@@ -76,6 +78,7 @@ def load(output):
     except (OSError, ValueError, KeyError) as error:
         raise CheckError(f"{output} is not a finished tileseq_demux run ({error})") from error
     tables = {title: manifest_table(text, title) for title in ("samples", "categories", "off_tile_files")}
+    tables["ambiguous_dropped"] = any(line.startswith("# ambiguous pairs: dropped") for line in text.splitlines()[:40])
     return tables, raw_pairs
 
 
@@ -86,11 +89,15 @@ def check_job(job, row, tables, raw_pair, output, raw):
     first = list(read_records(os.path.join(output, names[0])))
     second = list(read_records(os.path.join(output, names[1])))
     expected = int(row["pairs"])
-    category = next((int(each["pairs"]) for each in tables["categories"]
-                     if each["job"] == job and each["category"] == "off_tile"), None)
+    counts = {each["category"]: int(each["pairs"]) for each in tables["categories"] if each["job"] == job}
+    category = None
+    if counts:
+        category = sum(counts.get(name, 0) for name in NO_TILE_CATEGORIES)
+        if tables["ambiguous_dropped"]:
+            category += counts.get("ambiguous", 0)
     if category is not None and category != expected:
-        problems.append(f"job {job}: the manifest lists {expected} off-tile pairs in `off_tile_files`, "
-                        f"but {category} in `categories`")
+        problems.append(f"job {job}: the manifest lists {expected} pairs in `off_tile_files`, "
+                        f"but {category} pairs that go to no tile in `categories`")
     for name, records in zip(names, (first, second)):
         if len(records) != expected:
             problems.append(f"job {job}: {name} holds {len(records)} pairs, the manifest says {expected}")

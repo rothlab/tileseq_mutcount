@@ -37,7 +37,8 @@ from TileSeqDemux.rules import REPORTS, Rule, RuleSet
 STRANDS = {False: "R1 forward strand only, R2 reverse strand only (as tileseq_mut without -rc)",
            True: "both strands for both mates (--rc, as tileseq_mut -rc)"}
 AMBIGUOUS_TEXT = {"drop": "dropped, written to no tile", "both": "written to every tile that takes them"}
-OFF_TILE_TEXT = {True: f"written to {naming.OFF_TILE_FOLDER}/", False: "counted, not written"}
+OFF_TILE_TEXT = {True: f"every pair that goes to no tile is written to {naming.OFF_TILE_FOLDER}/",
+                 False: "not written (--no-off-tile), only counted"}
 TILE_RULE_TEXT = {classify.STRICT: "strict: each mate must overlap the tile by the minimum coverage",
                   classify.LIES_IN: "lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes"}
 UNASSIGNED_CATEGORIES = (classify.R1_UNMAPPED, classify.R2_UNMAPPED, classify.BOTH_UNMAPPED, classify.OFF_TILE,
@@ -114,7 +115,7 @@ class IntegrityChecker:
         pairs = [FilePair(job, tile_files.final_names, result.tally["written"][tile], *count_pairs(*tile_files.tmp_paths))
                  for tile, tile_files in files.tiles.items()]
         if files.off_tile is not None:
-            expected = result.tally["categories"].get(classify.OFF_TILE, 0)
+            expected = result.tally["no_tile"]
             pairs.append(FilePair(job, files.off_tile.final_names, expected, *count_pairs(*files.off_tile.tmp_paths)))
         problems = self._problems(pairs)
         if problems:
@@ -264,10 +265,10 @@ class Manifest:
             if not files:
                 continue
             r1, r2 = sorted(files)
-            expected = record["tally"]["categories"].get(classify.OFF_TILE, 0)
+            expected = record["tally"]["no_tile"]
             if files[r1]["pairs"] != expected or files[r2]["pairs"] != expected:
                 raise ReportError(f"job {job}: its off-tile files hold {files[r1]['pairs']} and {files[r2]['pairs']} pairs, "
-                                  f"but the job counted {expected} off-tile pairs")
+                                  f"but {expected} pairs of the job went to no tile")
             row = [job, r1, r2, expected, percent(expected, record["pairs_in"]), files[r1]["size"], files[r2]["size"]]
             rows.append(row + ([self._checksums[r1], self._checksums[r2]] if self._checksums is not None else []))
         return rows

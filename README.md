@@ -322,7 +322,7 @@ optional arguments:
 
 `tileseq_demux` splits sequencing files in which **two tiles share one sequencing index** into one FASTQ pair per sample, so that `tileseq_mut` can run on them as it always does. You run it once, before `tileseq_mut`, and give `tileseq_mut` the folder it makes. `pip install TileSeqMut` installs both commands.
 
-It never changes your raw files. It writes a new folder with one R1 and one R2 file for every sample on the sheet, and links to the raw files of the samples that did not need splitting. With `--off-tile` it also writes, for each index group, the pairs that fit none of its tiles.
+It never changes your raw files. It writes a new folder with one R1 and one R2 file for every sample on the sheet, and links to the raw files of the samples that did It also writes, for each index group, the pairs that go to none of its tile files (`--no-off-tile` skips them).
 
 ### Quick start
 
@@ -389,7 +389,7 @@ A pair is assigned to a tile when it passes that tile's test, which uses the she
 demux/
     97_S97_R1_001.fastq.gz  97_S97_R2_001.fastq.gz       the pairs of the shared sample's tile
     193_S193_R1_001.fastq.gz  193_S193_R2_001.fastq.gz   the pairs of the second tile
-    off_tile/97_S97_off_tile_R1_001.fastq.gz ...         only with --off-tile: the pairs that fit none of the job's tiles
+    off_tile/97_S97_off_tile_R1_001.fastq.gz ...         the pairs that go to none of the job's tile files (not with --no-off-tile)
     98_S98_R1_001.fastq.gz ...                           links to the raw files of everything else, Undetermined_* included
     demux_manifest.tsv                                   what is in the folder and what became of every pair; written last
     demux_logs/                                          demux.log, demux_run.json, output_plan.json, jobs/<ID>/job.json
@@ -406,7 +406,7 @@ Each job (the samples that share one index) is committed on its own: while it ru
 |---|---|
 | `assigned:<tile>` | the pair passed that tile's test; it is in that sample's files |
 | `r1_unmapped`, `r2_unmapped`, `both_unmapped` | one or both mates did not align to the gene |
-| `off_tile` | both mates aligned, but the pair passes no tile's test; written to the job's files in `off_tile/` with `--off-tile` |
+| `off_tile` | both mates aligned, but the pair goes to no tile; written to the job's files in `off_tile/`, with the unmapped pairs and the ambiguous pairs that were dropped |
 | `ambiguous` | the pair passes more than one tile's test; dropped, or written to every tile that takes it with `--ambiguous both` |
 
 For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs to tile 1, 5,493,189 to tile 12, 135,827 off-tile, 27,129 with R1 unmapped, 26,732 with R2 unmapped, 11,388 with both unmapped, and none ambiguous. Off-tile pairs are described in the manifest by where they lie, but never changed or written anywhere.
@@ -421,7 +421,7 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
 | `## jobs` | each index group | `job`, `pairs_in`, `assigned`, `unassigned`, `assigned_percent`, `r1_aligned`, `r2_aligned`, `wall_seconds` |
 | `## categories` | each category of each group, including those with none | `job`, `category`, `pairs`, `percent_of_job` |
 | `## off_tile_regions` | where the off-tile pairs lie: a tile number, `mixed` (the mates lie in different places), or `outside_tiles` | `job`, `region`, `pairs`, `percent_of_off_tile`, `meaning` |
-| `## off_tile_files` | each job that wrote its off-tile pairs (none unless `--off-tile` is given) | `job`, `r1_file`, `r2_file`, `pairs`, `percent_of_job`, `r1_bytes`, `r2_bytes`, and with `--checksums` `r1_sha256`, `r2_sha256` |
+| `## off_tile_files` | each job that wrote its off-tile files (none with `--no-off-tile`) | `job`, `r1_file`, `r2_file`, `pairs`, `percent_of_job`, `r1_bytes`, `r2_bytes`, and with `--checksums` `r1_sha256`, `r2_sha256` |
 | `## links` | each raw file the folder links to | `name`, `target` |
 
 `demux_logs/demux_run.json` records the command that was run, the versions of `tileseq_demux`, Python and bowtie2, the git commit, the sheet's SHA-256, the size and time of every input, and for every job its time, CPU and peak memory.
@@ -438,7 +438,8 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
 | `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`; only the `strict` tile rule has such pairs) |
 | `--tile-rule {strict,lies-in}` | what says which tile takes a pair: `strict`, the rule of 1.x (each mate must overlap the tile by the minimum coverage), or `lies-in` (the pair goes to the tile it lies in, if `tileseq_mut`'s own test passes for it); default `strict` |
 | `--rc` | align both strands for both mates, like `tileseq_mut -rc` (see below) |
-| `--off-tile` | also write the pairs that fit none of the tiles, to `off_tile/`; without it they are only counted |
+| `--no-off-tile` | do not write the off-tile files, the pairs that go to no tile (default: they are written, to `off_tile/`) |
+| `--off-tile` | does nothing and prints a warning: the off-tile files are written by default; kept so that scripts for 1.1 still run |
 | `--resume` | finish an unfinished run, redoing only what is not complete |
 | `--force` | start over in a folder an earlier run made |
 | `--keep-tmp` | keep the `.tmp` files of a job that failed, for looking at them |

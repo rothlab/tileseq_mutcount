@@ -202,6 +202,7 @@ class Tally:
         self.categories = Counter()
         self.off_tile_regions = Counter()                # off-tile pairs by region, when the classifier labels them
         self.written = {tile: 0 for tile in tiles}       # pairs written per tile; an ambiguous pair can count for two
+        self.no_tile = 0                                 # pairs written to no tile file: the off-tile files hold these
         self.pairs_in = 0
 
     def add(self, assignment):
@@ -211,6 +212,8 @@ class Tally:
             self.off_tile_regions[assignment.region] += 1
         for tile in assignment.tiles:
             self.written[tile] += 1
+        if not assignment.tiles:
+            self.no_tile += 1
 
     @property
     def assigned(self):
@@ -223,5 +226,5 @@ class Tally:
     def summary(self):
         """Everything the run record needs, as plain numbers."""
         return {"pairs_in": self.pairs_in, "assigned": self.assigned, "unassigned": self.unassigned,
-                "categories": dict(sorted(self.categories.items())), "written": dict(self.written),
+                "categories": dict(sorted(self.categories.items())), "written": dict(self.written), "no_tile": self.no_tile,
                 "off_tile_regions": dict(sorted(self.off_tile_regions.items(), key=lambda item: region_order(item[0])))}

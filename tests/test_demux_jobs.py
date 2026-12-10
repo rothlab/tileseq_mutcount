@@ -146,7 +146,7 @@ class NormalRunTests(RunTestCase):
         self.assertEqual(first.tally, {
             "pairs_in": 9, "assigned": 5, "unassigned": 4,
             "categories": {"assigned:1": 3, "assigned:12": 2, "both_unmapped": 1, "off_tile": 1, "r1_unmapped": 1, "r2_unmapped": 1},
-            "written": {"1": 3, "12": 2}, "off_tile_regions": {"6": 1}})
+            "written": {"1": 3, "12": 2}, "no_tile": 4, "off_tile_regions": {"6": 1}})
         self.assertEqual(first.aligned, (7, 7))
         self.assertEqual(result.results[1].tally["pairs_in"], 4)
         self.assertEqual(result.results[1].tally["unassigned"], 0)

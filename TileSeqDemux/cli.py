@@ -189,8 +189,13 @@ class DemuxLauncher:
                                  "minimum coverage, as in 1.x) or lies-in (the pair goes to the tile it lies in, if "
                                  "tileseq_mut's own test passes for it); default: strict")
         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
-        parser.add_argument("--off-tile", action="store_true",
-                            help="also write the pairs that fit none of the tiles, to off_tile/ (default: only count them)")
+        off_tile = parser.add_mutually_exclusive_group()
+        off_tile.add_argument("--no-off-tile", action="store_true",
+                              help="do not write the off-tile files: the pairs that go to no tile (default: they are "
+                                   "written, to off_tile/)")
+        off_tile.add_argument("--off-tile", action="store_true",
+                              help="does nothing: the off-tile files are written by default; kept so that scripts for "
+                                   "tileseq_demux 1.1 still run")
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--resume", action="store_true",
                           help="finish an unfinished run, redoing only what is not complete")
@@ -261,7 +266,10 @@ class DemuxLauncher:
         if not sheet.needs_demultiplexing:
             print("nothing to do: no samples share an index")
             return
-        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)), off_tile=args.off_tile)
+        if args.off_tile:
+            print("warning: --off-tile does nothing now: the off-tile files are written by default "
+                  "(--no-off-tile skips them)")
+        plan = OutputPlan.build(sheet, args.fastq, sorted(os.listdir(args.fastq)), off_tile=not args.no_off_tile)
         if args.dry_run:
             print("\n".join(plan.describe()))
             return

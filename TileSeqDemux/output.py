@@ -43,7 +43,7 @@ JOBS_NAME = "jobs"
 JOB_RECORD_NAME = "job.json"
 
 TILE = "tile"                   # a file tileseq_demux writes: the pairs of one sample
-OFF_TILE_FILE = "off_tile"      # a file tileseq_demux writes: the pairs of one job that fit none of its tiles
+OFF_TILE_FILE = "off_tile"      # a file tileseq_demux writes: the pairs of one job that go to none of its tile files
 LINK = "link"                   # a symbolic link to a raw file
 
 
@@ -118,7 +118,7 @@ class OutputPlan:
     @classmethod
     def build(cls, sheet, raw_dir, raw_names, off_tile=False):
         """`raw_names` are the file names found in `raw_dir`. Raises PlanError if a shared sample has no single pair.
-        With `off_tile` every job also writes an R1 and an R2 file of the pairs that fit none of its tiles."""
+        With `off_tile` every job also writes an R1 and an R2 file of the pairs that go to none of its tile files."""
         raw_dir = os.path.abspath(raw_dir)
         fastq_names = sorted(name for name in raw_names if name.endswith(naming.SUFFIX))
         raw_pairs = {group.shared: cls._raw_pair(group.shared, fastq_names) for group in sheet.groups}
@@ -196,7 +196,7 @@ class OutputPlan:
             lines.append("  writes " + ", ".join(entry.name for entry in self.tile_files(job)))
             if self.off_tile_files(job):
                 names = ", ".join(entry.name for entry in self.off_tile_files(job))
-                lines.append(f"  and the pairs that fit none of its tiles to {names}")
+                lines.append(f"  and the pairs that go to no tile to {names}")
         lines.append(f"links to raw files (unshared samples and other FASTQ files): {len(self.links)}")
         lines.append(f"reports: {MANIFEST_NAME}, {LOGS_NAME}/ (run record, plan, one record per job); "
               f"{MARKER_NAME} until the run finishes")
