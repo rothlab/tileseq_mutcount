@@ -19,7 +19,7 @@ import sys
 
 from TileSeqDemux import __version__
 from TileSeqDemux.align import AlignerError
-from TileSeqDemux.classify import POLICIES, RULES, STRICT
+from TileSeqDemux.classify import LIES_IN, POLICIES, RULES
 from TileSeqDemux.jobs import LOGGER_NAME, DemuxJobManager, JobFailed, RunCancelled, RunSettings, SettingsError
 from TileSeqDemux.output import AlreadyComplete, OutputFolder, OutputFolderError, OutputPlan, PlanError, RunMode
 from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher, repository_state
@@ -184,10 +184,10 @@ class DemuxLauncher:
         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
                             help="what to do with pairs that pass the test of two tiles (default: drop; only the strict "
                                  "tile rule has such pairs)")
-        parser.add_argument("--tile-rule", choices=RULES, default=STRICT,
-                            help="what says which tile takes a pair: strict (each mate must overlap the tile by the "
-                                 "minimum coverage, as in 1.x) or lies-in (the pair goes to the tile it lies in, if "
-                                 "tileseq_mut's own test passes for it); default: strict")
+        parser.add_argument("--tile-rule", choices=RULES, default=LIES_IN,
+                            help="what says which tile takes a pair: lies-in (the pair goes to the tile it lies in, if "
+                                 "tileseq_mut's own test passes for it) or strict (each mate must also overlap the tile "
+                                 "by the minimum coverage, as in 1.x); default: lies-in")
         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
         off_tile = parser.add_mutually_exclusive_group()
         off_tile.add_argument("--no-off-tile", action="store_true",

@@ -153,12 +153,25 @@ def write_raw_files(folder):
                 handle.writelines(fastq_record(pair, mate) for pair in PLAN if pair.job == job)
 
 
-def expected_tile_files():
-    """{file name: its records} as the command must write them, in the order of the raw files."""
-    expected = {}
+def planned(rule):
+    """[(pair, category, region)] as the command must make them with the tile rule `rule`. The plan was written for the
+    strict rule. Its pairs for tile 1 are 150 bases long, far more than the 36 positions of the tile, so their R1 lies mostly
+    in tile 2 and the lies-in rule sets them aside as mixed. A real tile 1 amplicon is shorter than the read and does not."""
+    result = []
     for pair in PLAN:
-        if pair.category.startswith(K.ASSIGNED):
-            sample_id = TILE_SAMPLE[pair.category[len(K.ASSIGNED):]]
+        category, region = pair.category, pair.region
+        if rule == K.LIES_IN and category == K.ASSIGNED + "1":
+            category, region = K.OFF_TILE, K.MIXED
+        result.append((pair, category, region))
+    return result
+
+
+def expected_tile_files(rule=K.STRICT):
+    """{file name: its records} as the command must write them with the tile rule `rule`, in the order of the raw files."""
+    expected = {}
+    for pair, category, _ in planned(rule):
+        if category.startswith(K.ASSIGNED):
+            sample_id = TILE_SAMPLE[category[len(K.ASSIGNED):]]
             for mate in (1, 2):
                 expected.setdefault(file_name(sample_id, mate), []).append(fastq_record(pair, mate))
     return expected
@@ -242,6 +255,22 @@ class PlanTests(unittest.TestCase):
                 assignment = classifier.classify(first, second)
                 self.assertEqual((assignment.category, assignment.region), (pair.category, pair.region))
 
+    def test_the_lies_in_rule_agrees_with_the_plan_except_for_the_pairs_of_tile_1(self):
+        for pair, category, region in planned(K.LIES_IN):
+            with self.subTest(pair.name):
+                classifier = K.PairClassifier(job_tiles(pair.job), SHEET.cds_start, SHEET.min_cover,
+                                              regions=list(SHEET.tiles.values()), tile_rule=K.LIES_IN)
+                first = None if pair.r1_at is None else exact_alignment(pair.r1_at, pair.r1)
+                second = None if pair.r2_at is None else exact_alignment(pair.r2_at, pair.r2)
+                assignment = classifier.classify(first, second)
+                self.assertEqual((assignment.category, assignment.region), (category, region))
+
+    def test_only_the_pairs_of_tile_1_differ_between_the_two_rules(self):
+        differing = {pair.name for (pair, strict, _), (_, lies_in, _) in zip(planned(K.STRICT), planned(K.LIES_IN))
+                     if strict != lies_in}
+        self.assertEqual(differing, {pair.name for pair in PLAN if pair.category == K.ASSIGNED + "1"})
+        self.assertEqual(len(differing), 3)
+
     def test_pair_names_are_unique_and_the_two_mates_are_named_alike(self):
         self.assertEqual(len({pair.name for pair in PLAN}), len(PLAN))
         for pair in PLAN[:3]:
@@ -278,7 +307,10 @@ BOWTIE2_BUILD = shutil.which("bowtie2-build")
 
 @unittest.skipUnless(BOWTIE2 and BOWTIE2_BUILD, "bowtie2 and bowtie2-build are not on the PATH")
 class RealBowtie2Tests(unittest.TestCase):
-    """The command is run once, with the real bowtie2, and each test looks at a different part of what it wrote."""
+    """The command is run once, with the real bowtie2, and each test looks at a different part of what it wrote. This is
+    the strict rule of 1.x, which the plan was written for; RealBowtie2LiesInTests runs it with the default rule."""
+
+    RULE = K.STRICT
 
     @classmethod
     def setUpClass(cls):
@@ -290,7 +322,7 @@ class RealBowtie2Tests(unittest.TestCase):
             handle.write(SHEET_TEXT)
         write_raw_files(cls.raw)
         argv = ["-p", sheet_path, "-f", cls.raw, "-o", cls.out, "--bowtie2", BOWTIE2, "--bowtie2-build", BOWTIE2_BUILD,
-                "--log-level", "ERROR"]
+                "--log-level", "ERROR", "--tile-rule", cls.RULE]
         shown, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(errors):
             cls.code = C.DemuxLauncher(tool_checker=good_tool_checker()).main(argv)
@@ -309,23 +341,30 @@ class RealBowtie2Tests(unittest.TestCase):
         self.assertIn("run complete: 2 job(s) run now", self.shown)
 
     def test_every_assigned_pair_is_in_the_files_of_its_tile_unchanged_and_in_order(self):
-        for name, records in expected_tile_files().items():
+        for name, records in expected_tile_files(self.RULE).items():
             with self.subTest(name):
                 self.assertEqual(read_records(os.path.join(self.out, name)), records)
 
     def test_no_tile_file_holds_a_pair_that_was_not_assigned(self):
         paths = [os.path.join(self.out, file_name(sample_id, 1)) for sample_id in TILE_SAMPLE.values()]
         written = sum(len(read_records(path)) for path in paths)
-        self.assertEqual(written, sum(pair.category.startswith(K.ASSIGNED) for pair in PLAN))
+        self.assertEqual(written, sum(category.startswith(K.ASSIGNED) for _, category, _ in planned(self.RULE)))
 
     def test_the_manifest_counts_every_category_as_the_plan_says(self):
         counted = {(job, category): int(pairs) for job, category, pairs, _ in self.manifest("categories") if int(pairs)}
-        self.assertEqual(counted, dict(Counter((pair.job, pair.category) for pair in PLAN)))
+        self.assertEqual(counted, dict(Counter((pair.job, category) for pair, category, _ in planned(self.RULE))))
 
     def test_off_tile_pairs_are_described_by_where_they_lie(self):
         counted = {(job, region): int(pairs) for job, region, pairs, _, _ in self.manifest("off_tile_regions") if int(pairs)}
-        expected = Counter((pair.job, pair.region) for pair in PLAN if pair.category == K.OFF_TILE)
+        expected = Counter((pair.job, region) for pair, category, region in planned(self.RULE) if category == K.OFF_TILE)
         self.assertEqual(counted, dict(expected))
+
+
+@unittest.skipUnless(BOWTIE2 and BOWTIE2_BUILD, "bowtie2 and bowtie2-build are not on the PATH")
+class RealBowtie2LiesInTests(RealBowtie2Tests):
+    """The same run with the default rule, lies-in. The tests are those above, with what the plan expects of that rule."""
+
+    RULE = K.LIES_IN
 
 
 if __name__ == "__main__":

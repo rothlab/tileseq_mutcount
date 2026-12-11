@@ -131,15 +131,22 @@ class FlagTests(CliTestCase):
         self.run_command("--ambiguous", "both")
         self.assertEqual(self.run_record()["settings"]["ambiguous"], "both")
 
-    def test_the_tile_rule_is_strict_unless_asked(self):
+    def test_the_tile_rule_is_lies_in_unless_asked(self):
         self.run_command()
-        self.assertEqual(self.run_record()["settings"]["tile_rule"], "strict")
-
-    def test_tile_rule_reaches_the_run_record_and_the_manifest(self):
-        code, _, _ = self.run_command("--tile-rule", "lies-in")
-        self.assertEqual(code, 0)
         self.assertEqual(self.run_record()["settings"]["tile_rule"], "lies-in")
         self.assertIn("# tile rule: lies-in", self.manifest_text())
+
+    def test_tile_rule_strict_reaches_the_run_record_and_the_manifest(self):
+        code, _, _ = self.run_command("--tile-rule", "strict")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_record()["settings"]["tile_rule"], "strict")
+        self.assertIn("# tile rule: strict", self.manifest_text())
+
+    def test_the_help_says_which_rule_is_the_default_and_the_parser_agrees(self):
+        parser = C.DemuxLauncher().build_parser()
+        self.assertEqual(parser.parse_args(self.command()).tile_rule, "lies-in")
+        self.assertEqual(parser.parse_args(self.command("--tile-rule", "strict")).tile_rule, "strict")
+        self.assertIn("default: lies-in", " ".join(parser.format_help().split()))      # the help is wrapped
 
     def test_an_unknown_tile_rule_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -505,6 +512,9 @@ class RecordedTests(CliTestCase):
     def test_the_run_record_has_the_version_of_the_package(self):
         self.run_command()
         self.assertEqual(self.run_record()["tool_version"], __version__)
+
+    def test_the_version_is_at_least_2_because_the_default_output_changed(self):
+        self.assertGreaterEqual(int(__version__.split(".")[0]), 2)
 
     def test_a_run_with_another_tool_version_cannot_be_resumed(self):
         self.interrupted_run()

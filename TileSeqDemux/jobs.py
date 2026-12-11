@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from TileSeqDemux import naming
 from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
-from TileSeqDemux.classify import OFF_TILE, POLICIES, RULES, STRICT, PairClassifier, Tally
+from TileSeqDemux.classify import LIES_IN, OFF_TILE, POLICIES, RULES, STRICT, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
@@ -107,7 +107,7 @@ class RunSettings:
     threads: int = 1                    # for each bowtie2 process; there are two for a job
     min_cover: Optional[float] = None
     ambiguous: str = "drop"
-    tile_rule: str = STRICT             # which rule says what a tile a pair: see classify.RULES
+    tile_rule: str = LIES_IN             # which rule says what a tile a pair: see classify.RULES
     keep_tmp: bool = False              # keep the .tmp files of a job that failed, for looking at
     both_strands: bool = False          # align both strands, like tileseq_mut -rc
     bowtie2: str = "bowtie2"

@@ -282,17 +282,17 @@ class ManifestTests(ReportTestCase):
         for expected in ("# tileseq_demux manifest", "# tool version: unknown", f"# git commit: {self.repository['commit']}",
                          "# bowtie2: bowtie2-align-s version 2.5.1-standin", f"# parameter sheet: {self.sheet_path}",
                          f"# raw FASTQ folder: {self.raw}", "# minimum coverage: 0.9",
-                         "# tile rule: strict: each mate must overlap the tile by the minimum coverage",
+                         "# tile rule: lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes",
                          "# strands: R1 forward strand only, R2 reverse strand only (as tileseq_mut without -rc)",
                          "# ambiguous pairs: dropped, written to no tile"):
             self.assertIn(expected, header)
 
     def test_the_header_names_the_tile_rule_that_was_used(self):
-        self.settings = replace(self.settings, tile_rule="lies-in")
+        self.settings = replace(self.settings, tile_rule="strict")
         manager, result = self.run_new(check=self.checker.check_job)
         self.finisher(manager).finish(result)
         header = "\n".join(sections(self.manifest_text())["header"])
-        self.assertIn("# tile rule: lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes", header)
+        self.assertIn("# tile rule: strict: each mate must overlap the tile by the minimum coverage", header)
 
     def test_the_header_says_so_when_both_strands_are_used(self):
         self.settings = replace(self.settings, both_strands=True, ambiguous="both", tool_version="0.1.0")

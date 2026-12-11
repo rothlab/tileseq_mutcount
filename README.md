@@ -379,7 +379,7 @@ Shared Sample ID,Unique Sample ID,,,
 
 The shared ID is the sample whose raw FASTQ files hold both tiles. The unique ID names the sample of the second tile. Both must also be in the ordinary sample table, which gives each one its tile. The empty row above `Index Samples` is required: without it `tsm csv2json` reads the section as part of the table above. A sheet without the section is not an error: no samples share an index, so there is nothing to split, and `tileseq_demux` says so and exits with 0. A label that is only spelled differently (`index samples`) is an error, because that is more likely a typo.
 
-A pair is assigned to a tile when it passes that tile's test, which uses the sheet's `Minimum coverage` (or `--min-cover`) and the tile's length. The dry run prints the shortest alignment that counts for each tile as its `minimum mapped length`.
+A pair goes to the tile it lies in, if that is one of the two tiles of its index group: both mates must lie in the same place (the tile of the sheet that each overlaps most), and the pair must pass `tileseq_mut`'s own test for that tile, which uses the sheet's `Minimum coverage` (or `--min-cover`) and the tile's length: each read must end far enough into the tile. Which reads then count is left to `tileseq_mut`, as for any sample. The dry run prints, for each tile, its `minimum mapped length`. With `--tile-rule strict`, the rule of 1.x, each mate must also overlap the tile by that length.
 
 **The raw FASTQ folder** is read, never written. Only files directly in it that end in `.fastq.gz` are seen. A sample's ID is the first `_` part of the file name, and R1 and R2 are recognised by `_R1_` and `_R2_` in the name, as in `tileseq_mut`. Each shared sample needs exactly one R1 file and one R2 file there.
 
@@ -404,12 +404,12 @@ Each job (the samples that share one index) is committed on its own: while it ru
 
 | Category | Meaning |
 |---|---|
-| `assigned:<tile>` | the pair passed that tile's test; it is in that sample's files |
+| `assigned:<tile>` | the pair lies in that tile and passed its test (with `--tile-rule strict`: it passed that tile's test); it is in that sample's files |
 | `r1_unmapped`, `r2_unmapped`, `both_unmapped` | one or both mates did not align to the gene |
 | `off_tile` | both mates aligned, but the pair goes to no tile; written to the job's files in `off_tile/`, with the unmapped pairs and the ambiguous pairs that were dropped |
-| `ambiguous` | the pair passes more than one tile's test; dropped, or written to every tile that takes it with `--ambiguous both` |
+| `ambiguous` | only with `--tile-rule strict`: the pair passes more than one tile's test; dropped, or written to every tile that takes it with `--ambiguous both` |
 
-For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs to tile 1, 5,493,189 to tile 12, 135,827 off-tile, 27,129 with R1 unmapped, 26,732 with R2 unmapped, 11,388 with both unmapped, and none ambiguous. Off-tile pairs are described in the manifest by where they lie, but never changed or written anywhere.
+For example, in a whole sample of 10,351,886 pairs from Plate 2, run with --tile-rule strict: 4,657,621 pairs.to tile 1, 5,493,189 to tile 12, 135,827 off-tile, 27,129 with R1 unmapped, 26,732 with R2 unmapped, 11,388 with both unmapped, and none ambiguous. Off-tile pairs are described in the manifest by where they lie, and written, unchanged, to the job's files in off_tile/unless--no-off-tile is given.
 
 ### The manifest
 
@@ -436,7 +436,7 @@ For example, in a whole sample of 10,351,886 pairs from Plate 2: 4,657,621 pairs
 | `--threads N` | threads for each bowtie2 process; there are two for a job (default 1) |
 | `--min-cover C` | override the sheet's `Minimum coverage` |
 | `--ambiguous {drop,both}` | what to do with pairs that pass the test of two tiles (default `drop`; only the `strict` tile rule has such pairs) |
-| `--tile-rule {strict,lies-in}` | what says which tile takes a pair: `strict`, the rule of 1.x (each mate must overlap the tile by the minimum coverage), or `lies-in` (the pair goes to the tile it lies in, if `tileseq_mut`'s own test passes for it); default `strict` |
+| `--tile-rule {strict,lies-in}` | what says which tile takes a pair: `strict`, the rule of 1.x (each mate must overlap the tile by the minimum coverage), or `lies-in` (the pair goes to the tile it lies in, if `tileseq_mut`'s own test passes for it); with `default `lies-in |
 | `--rc` | align both strands for both mates, like `tileseq_mut -rc` (see below) |
 | `--no-off-tile` | do not write the off-tile files, the pairs that go to no tile (default: they are written, to `off_tile/`) |
 | `--off-tile` | does nothing and prints a warning: the off-tile files are written by default; kept so that scripts for 1.1 still run |

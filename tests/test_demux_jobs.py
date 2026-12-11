@@ -211,7 +211,7 @@ class NormalRunTests(RunTestCase):
         manager, _ = self.run_new()
         record = manager.folder._read_json(manager.folder.run_record)
         self.assertEqual(record["bowtie2"], "bowtie2-align-s version 2.5.1-standin")
-        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "tile_rule": "strict",
+        self.assertEqual(record["settings"], {"threads": 1, "min_cover": 0.9, "ambiguous": "drop", "tile_rule": "lies-in",
                                               "both_strands": False, "off_tile": False})
 
     def test_a_progress_line_is_logged_at_the_check_interval(self):
@@ -800,8 +800,8 @@ class SettingsTests(RunTestCase):
         for fine in ("strict", "lies-in"):
             self.assertEqual(self.problems(tile_rule=fine), [])
 
-    def test_the_tile_rule_is_strict_unless_the_settings_say_otherwise(self):
-        self.assertEqual(J.RunSettings().tile_rule, "strict")
+    def test_the_tile_rule_is_lies_in_unless_the_settings_say_otherwise(self):
+        self.assertEqual(J.RunSettings().tile_rule, "lies-in")
 
     def test_every_problem_is_listed_together_in_the_order_of_the_rules(self):
         self.assertEqual(self.problems(threads=0, min_cover=2, ambiguous="x", tile_rule="y"),
@@ -903,7 +903,7 @@ class FingerprintTests(RunTestCase):
             "the tile table": dict(sheet=SheetReader().parse(make_sheet().replace("12,373,396,,", "12,373,390,,"))),
             "the minimum coverage": dict(settings=J.RunSettings(min_cover=0.5)),
             "the ambiguity policy": dict(settings=J.RunSettings(ambiguous="both")),
-            "the tile rule": dict(settings=J.RunSettings(tile_rule="lies-in")),
+            "the tile rule": dict(settings=J.RunSettings(tile_rule="strict")),
             "the strands": dict(settings=J.RunSettings(both_strands=True)),
             "the tool version": dict(settings=J.RunSettings(tool_version="0.2")),
             "the bowtie2 version": dict(version="bowtie2 2.5.2"),
