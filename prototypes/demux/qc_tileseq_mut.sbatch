@@ -82,6 +82,8 @@ echo "tileseq_mut exit status:             $STATUS (it may not show jobs that fa
 echo "counts files (counts_sample_*.csv):  $(find "$OUTPUT" -name 'counts_sample_*.csv' 2> /dev/null | wc -l)"
 LOGS=(--include='*.log' --include='*.console')
 echo "log lines with ERROR:                $(grep -rh 'ERROR' "$OUTPUT" "${LOGS[@]}" 2> /dev/null | wc -l)"
-echo "log files that mention off_tile:     $(grep -rl 'off_tile' "$OUTPUT" "${LOGS[@]}" 2> /dev/null | wc -l)"
+# the folder and its files, not the text off_tile, which is also in the name of a folder that has it
+NAMED=$(grep -rl -e '/off_tile/' -e '_off_tile_R[12]_' "$OUTPUT" "${LOGS[@]}" 2> /dev/null | wc -l)
+echo "log files that name the off_tile folder: $NAMED"
 echo "output is in $OUTPUT"
 exit "$STATUS"
