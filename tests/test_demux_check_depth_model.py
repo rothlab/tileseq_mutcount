@@ -28,8 +28,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "prototypes", "demux"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import check_depth_model as D  # noqa: E402
-import check_roundtrip as R  # noqa: E402
+import prototypes.demux.check_depth_model as D  # noqa: E402
+import prototypes.demux.check_roundtrip as R  # noqa: E402
 import test_demux_bowtie2 as T  # noqa: E402
 import test_demux_check_roundtrip as RT  # noqa: E402
 from test_demux_compare_counts import write_counts  # noqa: E402
