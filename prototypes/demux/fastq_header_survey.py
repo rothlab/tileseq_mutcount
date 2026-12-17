@@ -20,12 +20,15 @@ roundtrip  the same experiment for a sample of a round trip (ticket 2.8): the cl
            off-tile file. SHEET, RAW and DEMUX are the --sheet, --raw and --demux of check_roundtrip.py.
 
 A field separates a stray class from the reference when the two differ by an effect that matters and by more than chance:
-for a field with values, Cramer's V of at least 0.10 and a chi-square p-value below 0.001 (values seen fewer than 10 times in
-the two classes together are pooled first, because V is inflated by many sparse values: 100 pairs over 14 flowcell tiles give
-V near 0.18 with nothing going on); for x, y and the mean quality, a Kolmogorov-Smirnov distance of at least 0.15 and
-above its 0.1% critical value. The survey is a screen and not a proof. The index is also compared as
-a distance (mismatches) to the reference's commonest index, because a pair that landed in a file through a read error in the
-index would show it. A class of fewer than --min-class pairs (30) is reported and not judged.
+for a field with values, Cramer's V of at least 0.10 and a p-value below 0.001 (values seen fewer than 10 times in the two
+classes together, or expected fewer than 5 times in the smaller class, are pooled first, because V is inflated by many sparse
+values: 100 pairs over 14 flowcell tiles give V near 0.18 with nothing going on; and when the expected counts stay below
+5 the p-value is found by permutation, because the chi-square one is far too small: see the tests); for x, y and
+the mean quality, a Kolmogorov-Smirnov distance of at least 0.15 and above its 0.1% critical value. The survey is a screen
+and not a proof.
+The index is also compared as a distance (mismatches) to the reference's commonest index, because a pair that landed in a
+file through a read error in the index would show it. A class of fewer than --min-class pairs (30) is reported and not
+judged. A difference that is more than chance but under the limit is reported as 'weak'.
 
 If no field separates the classes, nothing in the files can be used to tell a stray from a pair that belongs: the stray
 looks, for every field here, like a genuine pair. That is the answer to the question; it does not need to be a 'no'.
@@ -38,6 +41,7 @@ import bisect
 import gzip
 import math
 import os
+import random
 import sys
 from collections import Counter, OrderedDict
 
@@ -49,6 +53,8 @@ ALPHA = 0.001
 MIN_CLASS = 30
 TOP_VALUES = 3
 RARE = 10
+EXPECTED_MIN = 5.0
+PERMUTATIONS = 2000
 
 
 class SurveyError(Exception):
@@ -160,24 +166,79 @@ def pool_rare(rows, minimum=RARE):
     return pooled
 
 
+def pool_sparse(rows, minimum=EXPECTED_MIN):
+    """The rows with each value that is expected fewer than `minimum` times in the smallest row pooled into '(sparse)'."""
+    totals = [sum(row.values()) for row in rows]
+    sizes = [size for size in totals if size > 0]
+    if len(rows) < 2 or not sizes:
+        return rows
+    grand = float(sum(totals))
+    column = Counter()
+    for row in rows:
+        column.update(row)
+    keep = set(value for value, count in column.items() if min(sizes) * count / grand >= minimum)
+    pooled = []
+    for row in rows:
+        new = Counter()
+        for value, count in row.items():
+            new[value if value in keep else "(sparse)"] += count
+        pooled.append(new)
+    return pooled
+
+
+def permutation_p(rows, values, observed, seed=20260101):
+    """P-value of a chi-square of two rows by drawing the smaller row again and again from the pooled counts."""
+    small, big = sorted(rows, key=lambda row: sum(row.values()))
+    n_small, n_big = sum(small.values()), sum(big.values())
+    total = n_small + n_big
+    column = [small.get(value, 0) + big.get(value, 0) for value in values]
+    cumulative, running = [], 0
+    for count in column:
+        running += count
+        cumulative.append(running)
+    generator = random.Random(seed)
+    at_least = 0
+    for _ in range(PERMUTATIONS):
+        drawn = [0] * len(values)
+        for index in generator.sample(range(total), n_small):
+            drawn[bisect.bisect_right(cumulative, index)] += 1
+        chi2 = 0.0
+        for count, drawn_count in zip(column, drawn):
+            if count:
+                expected_small = n_small * count / float(total)
+                expected_big = n_big * count / float(total)
+                chi2 += ((drawn_count - expected_small) ** 2 / expected_small
+                         + (count - drawn_count - expected_big) ** 2 / expected_big)
+        if chi2 >= observed - 1e-9:
+            at_least += 1
+    return (at_least + 1.0) / (PERMUTATIONS + 1)
+
+
 def association(rows):
-    """Cramer's V and the chi-square p-value of the table whose rows are Counters of the same kind of value.
-    V is 0 when the rows are alike and 1 when they never share a value."""
-    rows = [row for row in pool_rare([Counter(row) for row in rows]) if sum(row.values()) > 0]
+    """Cramer's V and a p-value of the table whose rows are Counters of the same kind of value. V is 0 when the rows are
+    alike and 1 when they never share a value. Rare values are pooled; the p-value is the chi-square one when every
+    expected count is 5 or more, and a permutation one when it is not (two rows), because the chi-square one is far too
+    small then."""
+    rows = [row for row in pool_sparse(pool_rare([Counter(row) for row in rows])) if sum(row.values()) > 0]
     values = sorted(set().union(*[set(row) for row in rows])) if rows else []
     if len(rows) < 2 or len(values) < 2:
         return dict(v=0.0, chi2=0.0, df=0, p=1.0)
     total = float(sum(sum(row.values()) for row in rows))
     column = {value: sum(row.get(value, 0) for row in rows) for value in values}
-    chi2 = 0.0
+    chi2, smallest = 0.0, None
     for row in rows:
         size = sum(row.values())
         for value in values:
             expected = size * column[value] / total
+            smallest = expected if smallest is None else min(smallest, expected)
             chi2 += (row.get(value, 0) - expected) ** 2 / expected
     df = (len(rows) - 1) * (len(values) - 1)
     v = math.sqrt(chi2 / (total * (min(len(rows), len(values)) - 1)))
-    return dict(v=v, chi2=chi2, df=df, p=gamma_q(df / 2.0, chi2 / 2.0))
+    if len(rows) == 2 and smallest < EXPECTED_MIN:
+        p = permutation_p(rows, values, chi2)
+    else:
+        p = gamma_q(df / 2.0, chi2 / 2.0)
+    return dict(v=v, chi2=chi2, df=df, p=p)
 
 
 def cramers_v(rows):
@@ -284,20 +345,30 @@ def survey(raw_path, classes, min_class=MIN_CLASS):
             test = association([left, right])
             rows.append(dict(field=field, kind="values", cls=name, n=other.n, measure="V", value=test["v"], limit=V_LIMIT,
                              p=test["p"], judged=judged, separates=judged and test["v"] >= V_LIMIT and test["p"] < ALPHA,
-                             top=(left.most_common(TOP_VALUES), right.most_common(TOP_VALUES))))
+                             weak=judged and test["v"] < V_LIMIT and test["p"] < ALPHA,
+                             top=(left.most_common(TOP_VALUES), right.most_common(TOP_VALUES)), whole=(left, right)))
         for field in ("x", "y", "quality"):
             left, right = reference.num[field], other.num[field]
             if not left or not right:
                 continue
             value = ks_distance(left, right)
             limit = max(D_LIMIT, ks_critical(len(left), len(right)))
+            crit = ks_critical(len(left), len(right))
             rows.append(dict(field=field, kind="number", cls=name, n=other.n, measure="D", value=value, limit=limit,
-                             p=None, judged=judged, separates=judged and value >= limit, top=None))
+                             p=None, judged=judged, separates=judged and value >= limit,
+                             weak=judged and crit <= value < limit, top=None, whole=None))
     separating = [(row["field"], row["cls"]) for row in rows if row["separates"]]
+    weak = [(row["field"], row["cls"]) for row in rows if row["weak"]]
     sizes = OrderedDict((name, item.n) for name, item in data.items())
     return dict(reference=reference_name, sizes=sizes, unlabelled=unlabelled,
-                twice=twice, rows=rows, separating=separating, reference_index=reference_index,
+                twice=twice, rows=rows, separating=separating, weak=weak, reference_index=reference_index,
                 too_small=[name for name, item in data.items() if name != reference_name and item.n < min_class])
+
+
+def shares(counter):
+    """'0: 96.6%, 1: 3.2%' for a Counter of values, in order of the value."""
+    total = float(sum(counter.values())) or 1.0
+    return ", ".join("%s: %.1f%%" % (value, 100.0 * counter[value] / total) for value in sorted(counter))
 
 
 def format_survey(result, raw_path):
@@ -310,7 +381,7 @@ def format_survey(result, raw_path):
     lines.append("  the reference's commonest index: %s" % result["reference_index"])
     lines += ["", "%-15s %-8s %8s  %-3s %7s %7s %9s  %s" % ("field", "class", "n", "", "value", "limit", "p", "separates")]
     for row in result["rows"]:
-        verdict = "YES" if row["separates"] else ("no" if row["judged"] else "too few pairs")
+        verdict = "YES" if row["separates"] else ("weak" if row["weak"] else ("no" if row["judged"] else "too few pairs"))
         p_text = "-" if row["p"] is None else "%.1e" % row["p"]
         lines.append("%-15s %-8s %8s  %-3s %7.3f %7.3f %9s  %s"
                      % (row["field"], row["cls"][:8], format(row["n"], ","), row["measure"], row["value"], row["limit"],
@@ -319,6 +390,9 @@ def format_survey(result, raw_path):
         if row["field"] in ("index", "tile") and row["top"]:
             lines.append("  %s, %s: reference %s | %s %s"
                          % (row["field"], row["cls"], row["top"][0], row["cls"], row["top"][1]))
+        if row["field"] == "index_distance" and row["whole"]:
+            lines.append("  index mismatches, %s: reference %s | %s %s" % (row["cls"], shares(row["whole"][0]), row["cls"],
+                                                                         shares(row["whole"][1])))
     lines.append("")
     if result["separating"]:
         lines.append("FIELDS THAT SEPARATE a class from the reference: %s" %
@@ -326,6 +400,9 @@ def format_survey(result, raw_path):
     else:
         lines.append("No field separates any judged class from the reference: for everything compared here a stray "
                      "looks like a genuine pair.")
+    if result["weak"]:
+        lines.append("Weak differences (more than chance, below the limit): %s."
+                     % ", ".join("%s (%s)" % pair for pair in result["weak"]))
     if result["too_small"]:
         lines.append("Classes with too few pairs to judge: %s." % ", ".join(result["too_small"]))
     return "\n".join(lines)

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "prototypes", "demux"))
 
-import prototypes.demux.fastq_header_survey as S  # noqa: E402
+import fastq_header_survey as S  # noqa: E402
 
 GENUINE_INDEX = "ATCACGAT+TCGCCTTA"
 
@@ -180,6 +180,70 @@ class TestStatistics(unittest.TestCase):
         self.assertGreater(result["v"], 0.1)
         self.assertGreater(result["p"], 0.05)
 
+    def sparse_reference(self, seed=4):
+        """A big class with three common index values and 54 rare error variants, as the index field of a raw file."""
+        rng = random.Random(seed)
+        counts = {"exact": 151748, "e1": 1207, "e2": 877}
+        counts.update({"r%d" % number: rng.randrange(10, 60) for number in range(54)})
+        reference = Counter(counts)
+        return reference, [value for value, count in reference.items() for _ in range(count)]
+
+    def test_values_expected_fewer_than_five_times_in_the_smaller_row_are_pooled(self):
+        reference, _ = self.sparse_reference()
+        small = Counter({"exact": 40, "e1": 1, "r3": 1, "r4": 1})
+        pooled = S.pool_sparse([reference, small])
+        self.assertEqual(sorted(pooled[1]), ["(sparse)", "exact"])
+        self.assertEqual(sum(pooled[0].values()), sum(reference.values()))
+        self.assertEqual(pooled[1]["(sparse)"], 3)
+
+    def test_pooling_by_expected_count_leaves_a_table_of_common_values_alone(self):
+        rows = [Counter(a=500, b=300), Counter(a=250, b=150)]
+        self.assertEqual(S.pool_sparse(rows), rows)
+
+    def test_a_small_class_drawn_from_the_same_sparse_distribution_is_almost_never_called_different(self):
+        reference, population = self.sparse_reference()
+        rng = random.Random(9)
+        flagged, largest = 0, 0.0
+        for _ in range(60):
+            result = S.association([reference, Counter(rng.sample(population, 43))])
+            flagged += result["p"] < S.ALPHA
+            largest = max(largest, result["v"])
+        self.assertLessEqual(flagged, 1)       # the chi-square p-value of the old tool said 'different' in about a fifth
+        self.assertLess(largest, 0.05)         # and V of the old tool reached 0.066
+
+    def test_a_real_difference_in_a_small_class_is_still_found_when_the_values_are_sparse(self):
+        reference, _ = self.sparse_reference()
+        different = Counter({"exact": 3, "novel": 40})        # a value that the big class has not got
+        result = S.association([reference, different])
+        self.assertLess(result["p"], S.ALPHA)
+        self.assertGreater(result["v"], 0.05)                  # V is small for 43 pairs against 157,000, whatever they hold
+        never_shared = S.association([reference, Counter({"novel": 43})])      # pooled with the sparse values: 43 of 43 against 3%
+        self.assertGreater(never_shared["v"], 0.05)
+        self.assertLess(never_shared["p"], S.ALPHA)
+
+    def test_the_permutation_p_value_is_never_zero(self):
+        reference, _ = self.sparse_reference()
+        self.assertGreaterEqual(S.association([reference, Counter({"exact": 3, "novel": 40})])["p"], 1.0 / (S.PERMUTATIONS + 1))
+
+    def test_the_permutation_p_value_is_the_same_every_time_it_is_asked(self):
+        reference, _ = self.sparse_reference()
+        small = Counter({"exact": 41, "e1": 2})                  # a middling p-value, which a changing seed would change
+        first, second = S.association([reference, small])["p"], S.association([reference, small])["p"]
+        self.assertEqual(first, second)
+        self.assertTrue(0.01 < first < 0.99, first)
+
+    def test_the_table_that_association_tests_is_the_pooled_one(self):
+        reference, _ = self.sparse_reference()
+        result = S.association([reference, Counter({"exact": 40, "e1": 1, "r3": 1, "r4": 1})])
+        self.assertEqual(result["df"], 1)                        # 'exact' and '(sparse)': two values, two rows
+
+    def test_a_table_with_large_expected_counts_still_uses_the_chi_square_p_value(self):
+        result = S.association([Counter(a=30, b=20), Counter(a=20, b=30)])
+        self.assertAlmostEqual(result["p"], S.gamma_q(0.5, 2.0))
+
+    def test_the_shares_of_a_counter_are_listed_in_order_of_the_value(self):
+        self.assertEqual(S.shares(Counter({"1": 1, "0": 3})), "0: 75.0%, 1: 25.0%")
+
     def test_the_ks_distance_of_identical_samples_is_zero_and_of_disjoint_ones_is_one(self):
         self.assertEqual(S.ks_distance([1, 2, 3], [1, 2, 3]), 0.0)
         self.assertEqual(S.ks_distance([1, 2, 3], [7, 8, 9]), 1.0)
@@ -278,6 +342,35 @@ class TestSurvey(Workspace):
         result = self.run_survey(pairs(random.Random(11), 150))
         self.assertEqual(result["separating"], [])
 
+    def test_a_survey_with_nothing_planted_has_no_weak_difference_either(self):
+        self.assertEqual(self.run_survey(pairs(random.Random(11), 150))["weak"], [])
+
+    def test_sparse_index_errors_in_a_small_class_are_not_called_a_difference(self):
+        rng = random.Random(8)
+
+        def errors(count):
+            result = []
+            for _ in range(count):
+                index = GENUINE_INDEX
+                if rng.random() < 0.04:                   # a read error in one base of the index, anywhere
+                    position = rng.choice([i for i, base in enumerate(index) if base != "+"])
+                    index = index[:position] + rng.choice("ACGT".replace(index[position], "")) + index[position + 1:]
+                result.append(header(tile=rng.randrange(1101, 1115), x=rng.randrange(1000, 20000), y=rng.randrange(1000, 20000),
+                                     index=index))
+            return result
+        raw, classes = self.experiment(errors(40), genuine=600)
+        rewritten = errors(3000)
+        own = self.path("own3000.fastq.gz")
+        write_fastq(own, rewritten)
+        stray = errors(43)
+        both = self.path("both.fastq.gz")
+        write_fastq(both, rewritten + stray)
+        write_fastq(self.path("stray43.fastq.gz"), stray)
+        result = S.survey(both, OrderedDict([("own", [own]), ("partner", [self.path("stray43.fastq.gz")])]))
+        self.assertNotIn(("index", "partner"), result["separating"])
+        row = [row for row in result["rows"] if row["field"] == "index"][0]
+        self.assertGreater(row["p"], S.ALPHA)
+
     def test_the_class_sizes_and_the_reference_are_reported(self):
         result = self.run_survey(pairs(random.Random(11), 150))
         self.assertEqual(result["reference"], "own")
@@ -333,6 +426,8 @@ class TestSurvey(Workspace):
         self.assertLess(row["p"], S.ALPHA)
         self.assertLess(row["value"], S.V_LIMIT)
         self.assertNotIn(("tile", "partner"), result["separating"])
+        self.assertIn(("tile", "partner"), result["weak"])
+        self.assertIn("weak", S.format_survey(result, raw))
 
     def test_a_significant_shift_in_a_large_class_below_the_distance_limit_is_not_flagged(self):
         result = self.run_survey(pairs(random.Random(11), 3000, x=lambda rng: rng.randrange(2500, 21500)), genuine=3000)
@@ -340,6 +435,7 @@ class TestSurvey(Workspace):
         self.assertGreater(row["value"], S.ks_critical(3000, 3000))
         self.assertLess(row["value"], S.D_LIMIT)
         self.assertNotIn(("x", "partner"), result["separating"])
+        self.assertIn(("x", "partner"), result["weak"])
 
     def test_a_distance_above_the_limit_that_a_small_class_could_show_by_chance_is_not_flagged(self):
         result = self.run_survey(pairs(random.Random(11), 40, x=lambda rng: rng.randrange(4500, 23500)))
@@ -401,6 +497,11 @@ class TestReports(Workspace):
         text = S.format_survey(S.survey(raw, classes), raw)
         self.assertIn("No field separates any judged class", text)
         self.assertNotIn("YES", text)
+
+    def test_the_report_shows_the_index_mismatches_as_shares(self):
+        raw, classes = self.experiment(pairs(random.Random(11), 150, index="ATCACGAT+TCGCCTTT"))
+        text = S.format_survey(S.survey(raw, classes), raw)
+        self.assertIn("index mismatches, partner: reference 0: 100.0% | partner 1: 100.0%", text)
 
     def test_the_report_lists_the_classes_that_were_too_small(self):
         raw, classes = self.experiment(pairs(random.Random(11), 5))
@@ -553,7 +654,7 @@ class TestHygiene(unittest.TestCase):
     def test_the_source_imports_only_the_standard_library_at_the_top(self):
         with open(self.SOURCE, encoding="utf-8") as handle:
             tree = ast.parse(handle.read())
-        allowed = {"argparse", "bisect", "gzip", "math", "os", "sys", "collections"}
+        allowed = {"argparse", "bisect", "gzip", "math", "os", "random", "sys", "collections"}
         modules = set()
         for node in tree.body:
             if isinstance(node, ast.Import):
