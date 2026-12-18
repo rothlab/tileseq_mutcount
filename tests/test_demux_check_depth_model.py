@@ -28,8 +28,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "prototypes", "demux"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import prototypes.demux.check_depth_model as D  # noqa: E402
-import prototypes.demux.check_roundtrip as R  # noqa: E402
+import check_depth_model as D  # noqa: E402
+import check_roundtrip as R  # noqa: E402
 import test_demux_bowtie2 as T  # noqa: E402
 import test_demux_check_roundtrip as RT  # noqa: E402
 from test_demux_compare_counts import write_counts  # noqa: E402
@@ -231,6 +231,30 @@ class TallyTests(unittest.TestCase):
         self.assertEqual(self.tally.shapes[("recovered", "mixed", "own/later")], 1)
         self.assertEqual(self.tally.shapes[("depth_only", "later", "later/later")], 1)
 
+    def test_the_regions_say_which_tile_each_kind_of_pair_lies_in(self):
+        for _ in range(3):
+            self.add(pair("3"))                   # own
+        self.add(pair("6"))                       # depth-only, in a tile that is not in the group
+        self.add(pair("6"))
+        self.add(pair("9"))                       # depth-only, in the partner's tile
+        self.add(pair("3", "9"))                  # recovered: the mates lie in different places
+        self.add(pair("1"))                       # not counted: it lies before the tile
+        regions = self.tally.regions
+        self.assertEqual(regions[("own", "3", "own")], 3)
+        self.assertEqual(regions[("depth_only", "6", "later")], 2)
+        self.assertEqual(regions[("depth_only", "9", "partner")], 1)
+        self.assertEqual(regions[("recovered", str(D.MIXED), "mixed")], 1)
+        not_counted = sum(number for key, number in regions.items() if key[0] == "not_counted")
+        self.assertEqual(not_counted, 1)          # the pair over tile 1, whatever label its region gets
+
+    def test_the_regions_add_up_to_the_mapped_pairs_and_to_the_kinds_of_the_gap(self):
+        for mates in (pair("3"), pair("6"), pair("9"), pair("3", "9"), pair("3", "6"), pair("1"), short()):
+            self.add(mates)
+        regions, counts = self.tally.regions, self.tally.counts
+        self.assertEqual(sum(regions.values()), counts["mapped"])
+        for kind in ("recovered", "depth_only"):
+            self.assertEqual(sum(number for key, number in regions.items() if key[0] == kind), counts[kind])
+
     def test_a_pair_that_lies_in_writes_to_the_tile_but_the_model_does_not_count_is_flagged(self):
         verdict = D.Judgement(False, True, ("3",), ("3",), "3", ("3", "3"))
         self.tally.add(verdict, False)
@@ -418,6 +442,21 @@ class RunTests(unittest.TestCase):
         with open(path, newline="") as handle:
             rows = {row["sample"]: row for row in csv.DictReader(handle, delimiter="\t")}
         return code, shown, errors, rows
+
+    def test_the_regions_table_has_the_pairs_of_each_sample_by_kind_and_tile(self):
+        path = os.path.join(self.folder, "regions_%d.tsv" % len(os.listdir(self.folder)))
+        code, shown, errors, _ = self.run_tool("--regions", path)
+        self.assertEqual(code, 0, shown + errors)
+        with open(path, newline="") as handle:
+            rows = list(csv.DictReader(handle, delimiter="\t"))
+        self.assertEqual(list(rows[0]), D.REGION_COLUMNS)
+        mapped = {}
+        for row in rows:
+            mapped[row["sample"]] = mapped.get(row["sample"], 0) + int(row["pairs"])
+        self.assertEqual(mapped, {"97": 7, "193": 6, "98": 6, "194": 6})      # the pairs less the one that does not align
+        depth_only = {row["the_pair_lies"]: int(row["pairs"])
+                      for row in rows if row["sample"] == "97" and row["category"] == "depth_only"}
+        self.assertEqual(depth_only, {"6": 1, "9": 1})
 
     def test_the_predicted_depth_and_the_gap_are_those_worked_out_by_hand(self):
         code, shown, errors, rows = self.table()

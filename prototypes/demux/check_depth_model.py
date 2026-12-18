@@ -3,7 +3,8 @@
 (ticket 2.8, the diagnostic that comes before changing the rule)
 
     python check_depth_model.py --sheet SHEET --raw RAW_DIR --work NEW_DIR [--january RUN_DIR] [--layer1 TABLE ...]
-                                [--samples ID ...] [--threads N] [--table TABLE.tsv] [--shapes SHAPES.tsv] [--keep]
+                                [--samples ID ...] [--threads N] [--table TABLE.tsv] [--shapes SHAPES.tsv]
+                                [--regions REGIONS.tsv] [--keep]
 
 SHEET is the parameter sheet (with the Index Samples section, so that the tiles of a sample's group are known; without it a
 sample's job is its own tile). RAW_DIR holds the original FASTQ files of the samples, each on its own, before any pooling.
@@ -152,6 +153,7 @@ class Tally:
         self.model = model
         self.counts = Counter()
         self.shapes = Counter()       # (kind, how the pair lies, how the mates lie) -> pairs
+        self.regions = Counter()      # (category, the tile the pair lies in, that tile as it is to the sample) -> pairs
 
     def unmapped(self):
         self.counts["pairs"] += 1
@@ -169,6 +171,11 @@ class Tally:
         counts["lies_in_partner"] += in_partner
         counts["lies_in_off_tile"] += not verdict.current
         keeps_own = own in verdict.kept
+        if verdict.counted:
+            category = "own" if in_own else ("recovered" if keeps_own else "depth_only")
+        else:
+            category = "not_counted"
+        self.regions[(category, str(verdict.region), model.relation(verdict.region))] += 1
         if verdict.counted:
             counts["predicted_depth"] += 1
             counts["proposed_counted"] += keeps_own
@@ -353,6 +360,18 @@ def summary_lines(rows, shapes, top):
     return lines
 
 
+REGION_COLUMNS = ["sample", "tile", "category", "the_pair_lies", "relation", "pairs"]
+
+
+def write_regions(path, regions):
+    """Where the pairs lie: a row for each sample, kind of pair (own, recovered, depth_only, not_counted) and tile."""
+    with open(path, "w", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(REGION_COLUMNS)
+        for key, number in sorted(regions.items(), key=lambda item: tuple(str(part) for part in item[0])):
+            writer.writerow(list(key) + [number])
+
+
 def write_tsv(path, columns, rows):
     with open(path, "w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
@@ -362,7 +381,7 @@ def write_tsv(path, columns, rows):
 
 
 def diagnose(sheet_path, raw_dir, work, samples=None, january=None, layer1=(), threads=1, keep=False, bowtie2="bowtie2",
-             bowtie2_build="bowtie2-build", table=None, shapes_table=None, top=12, show=print):
+             bowtie2_build="bowtie2-build", table=None, shapes_table=None, top=12, show=print, regions_table=None):
     """Runs the diagnostic and returns the exit status."""
     try:
         sheet = SheetReader().read(sheet_path)
@@ -383,7 +402,7 @@ def diagnose(sheet_path, raw_dir, work, samples=None, january=None, layer1=(), t
     depths = january_depths(january, samples) if january else {}
     layer1_rows = read_layer1(layer1) if layer1 else {}
     os.makedirs(work)
-    rows, shapes = [], Counter()
+    rows, shapes, regions = [], Counter(), Counter()
     try:
         try:
             prefix = ReferenceIndex(sheet.sequence, os.path.join(work, "index"), builder=bowtie2_build).build()
@@ -399,6 +418,8 @@ def diagnose(sheet_path, raw_dir, work, samples=None, january=None, layer1=(), t
                     os.remove(sam)
             rows.append(row_of(tally, depths.get(sample), layer1_rows.get(sample)))
             shapes.update(tally.shapes)
+            for (category, region, relation), number in tally.regions.items():
+                regions[(sample, rows[-1]["tile"], category, region, relation)] += number
             show("sample %s: %s pairs done" % (sample, format(rows[-1]["pairs"], ",")))
     finally:
         if not keep:
@@ -416,6 +437,8 @@ def diagnose(sheet_path, raw_dir, work, samples=None, january=None, layer1=(), t
             writer.writerow(["kind", "the_pair_lies", "r1_r2", "pairs"])
             for (kind, region, how), number in shapes.most_common():
                 writer.writerow([kind, region, how, number])
+    if regions_table:
+        write_regions(regions_table, regions)
     broken = (any(row["copy_disagrees"] for row in rows) or any(row["depth_difference"] not in ("", 0) for row in rows)
               or any(row["layer1_matches"] == "no" for row in rows) or any(row["assigned_not_counted"] for row in rows))
     return 1 if broken else 0
@@ -433,6 +456,7 @@ def main(argv=None):
     parser.add_argument("--threads", type=int, default=1, help="threads for each bowtie2")
     parser.add_argument("--table", help="write the numbers of every sample to this tab-separated file")
     parser.add_argument("--shapes", help="write how the pairs of the gap lie to this tab-separated file")
+    parser.add_argument("--regions", help="write the tile that the pairs lie in, by sample and kind of pair, to this file")
     parser.add_argument("--top", type=int, default=12, help="how many shapes to print")
     parser.add_argument("--keep", action="store_true", help="keep the work folder")
     parser.add_argument("--bowtie2", default="bowtie2")
@@ -440,7 +464,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return diagnose(args.sheet, args.raw, args.work, args.samples, args.january, args.layer1, args.threads, args.keep,
-                        args.bowtie2, args.bowtie2_build, args.table, args.shapes, args.top)
+                        args.bowtie2, args.bowtie2_build, args.table, args.shapes, args.top, regions_table=args.regions)
     except DiagnosisError as problem:
         print("check_depth_model: %s" % problem, file=sys.stderr)
         return 2
