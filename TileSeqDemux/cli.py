@@ -181,9 +181,10 @@ class DemuxLauncher:
         parser.add_argument("--threads", type=int, default=1,
                             help="threads for each bowtie2 process; there are two for a job")
         parser.add_argument("--min-cover", type=float, help="override the sheet's Minimum coverage")
-        parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
-                            help="what to do with pairs that pass the test of two tiles (default: drop; only the strict "
-                                 "and overlap tile rules have such pairs)")
+        parser.add_argument("--ambiguous", choices=sorted(POLICIES), default=None,
+                            help="what to do with a pair that more than one tile takes: both (write it to the files of "
+                                 "every tile that takes it) or drop (write it to no tile); only the strict and overlap tile "
+                                 "rules have such pairs; default: both with overlap, drop with strict")
         parser.add_argument("--tile-rule", choices=RULES, default=LIES_IN,
                             help="what says which tile takes a pair: lies-in (the pair goes to the tile it lies in, if "
                                  "tileseq_mut's own test passes for it), strict (each mate must also overlap the tile "

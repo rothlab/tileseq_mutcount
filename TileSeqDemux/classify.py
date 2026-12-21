@@ -25,8 +25,9 @@ two tiles is taken by both, which is the ambiguous case that a policy settles. t
 every tile file, so the demultiplexer only has to keep every pair that tileseq_mut would count.
 
 Categories: assigned:<tile>, r1_unmapped, r2_unmapped, both_unmapped, off_tile (no tile takes the pair) and ambiguous
-(more than one tile takes it, which the strict and overlap rules can do; dropped by default, or written to every tile
-that takes it).
+(more than one tile takes it, which the strict and overlap rules can do). What happens to such a pair is a policy:
+written to every tile that takes it (both, the default of the overlap rule) or dropped (drop, the default of the strict
+rule).
 
 An off-tile pair is also described: its region is the sheet tile each mate overlaps most, `mixed` when the mates lie in
 different places, or `outside_tiles`. With the strict and overlap rules the region is a label for the report: it never
@@ -55,6 +56,7 @@ CACHE_LIMIT = 1 << 20               # the most (position, span) pairs whose regi
 
 
 POLICIES = {"drop": lambda hits: (), "both": tuple}      # what to write when more than one tile takes a pair
+DEFAULT_POLICY = {STRICT: "drop", LIES_IN: "drop", OVERLAP: "both"}      # what a rule does when no policy is asked for
 
 
 class Assignment(NamedTuple):
@@ -150,11 +152,13 @@ class RegionMap:
 class PairClassifier:
     """Puts read pairs into categories. `tiles` are the tiles of one job, each with number, begins, ends and
     min_map(cover); `ambiguous` is "drop" or "both" and matters to the strict and overlap rules, the two that can give a
-    pair to more than one tile. `regions` are all the tiles of the sheet: with the strict and overlap rules they are
-    optional and only label off-tile pairs; the lies-in rule needs them, because it decides by them. `tile_rule` is one
-    of RULES."""
+    pair to more than one tile; None, the default, is the policy of the rule (DEFAULT_POLICY: both for overlap, drop for
+    the others). `regions` are all the tiles of the sheet: with the strict and overlap rules they are optional and only
+    label off-tile pairs; the lies-in rule needs them, because it decides by them. `tile_rule` is one of RULES."""
 
-    def __init__(self, tiles, cds_start, min_cover, ambiguous="drop", regions=None, tile_rule=STRICT):
+    def __init__(self, tiles, cds_start, min_cover, ambiguous=None, regions=None, tile_rule=STRICT):
+        if ambiguous is None:
+            ambiguous = DEFAULT_POLICY.get(tile_rule, "drop")
         if ambiguous not in POLICIES:
             raise ValueError(f"ambiguous must be one of {sorted(POLICIES)}, not {ambiguous!r}")
         if tile_rule not in RULES:
@@ -221,6 +225,7 @@ class Tally:
         self.categories = Counter()
         self.off_tile_regions = Counter()                # off-tile pairs by region, when the classifier labels them
         self.written = {tile: 0 for tile in tiles}       # pairs written per tile; an ambiguous pair can count for two
+        self.shared = {tile: 0 for tile in tiles}        # of those, the pairs that were also written to another tile
         self.no_tile = 0                                 # pairs written to no tile file: the off-tile files hold these
         self.pairs_in = 0
 
@@ -231,6 +236,9 @@ class Tally:
             self.off_tile_regions[assignment.region] += 1
         for tile in assignment.tiles:
             self.written[tile] += 1
+        if len(assignment.tiles) > 1:
+            for tile in assignment.tiles:
+                self.shared[tile] += 1
         if not assignment.tiles:
             self.no_tile += 1
 
@@ -245,5 +253,6 @@ class Tally:
     def summary(self):
         """Everything the run record needs, as plain numbers."""
         return {"pairs_in": self.pairs_in, "assigned": self.assigned, "unassigned": self.unassigned,
-                "categories": dict(sorted(self.categories.items())), "written": dict(self.written), "no_tile": self.no_tile,
+                "categories": dict(sorted(self.categories.items())), "written": dict(self.written),
+                "shared": dict(self.shared), "no_tile": self.no_tile,
                 "off_tile_regions": dict(sorted(self.off_tile_regions.items(), key=lambda item: region_order(item[0])))}

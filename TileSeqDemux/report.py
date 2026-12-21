@@ -394,7 +394,7 @@ class RunFinisher:
                 ("generated", _timestamp()), ("parameter sheet", self._sheet_path() or UNKNOWN),
                 ("raw FASTQ folder", self.raw_folder), ("strands", STRANDS[self.settings.both_strands]),
                 ("minimum coverage", cover), ("tile rule", TILE_RULE_TEXT[self.settings.tile_rule]),
-                ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.ambiguous]),
+                ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.policy]),
                 ("off-tile pairs", OFF_TILE_TEXT[self.plan.has_off_tile])]
 
     def _run_record(self, records, repository, result):

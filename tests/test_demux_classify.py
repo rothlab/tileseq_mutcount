@@ -154,7 +154,7 @@ class TallyTests(unittest.TestCase):
         tally = self.fill(C.Tally(["1"]), C.Assignment("off_tile"), C.Assignment("assigned:1", ("1",)))
         self.assertEqual(tally.summary(), {"pairs_in": 2, "assigned": 1, "unassigned": 1,
                                            "categories": {"assigned:1": 1, "off_tile": 1}, "written": {"1": 1},
-                                           "no_tile": 1, "off_tile_regions": {}})
+                                           "shared": {"1": 0}, "no_tile": 1, "off_tile_regions": {}})
 
     def test_the_pairs_that_go_to_no_tile_file_are_counted_whatever_their_category(self):
         tally = self.fill(C.Tally(["1", "12"]), C.Assignment("off_tile"), C.Assignment("r1_unmapped"),

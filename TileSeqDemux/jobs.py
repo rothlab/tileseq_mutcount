@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from TileSeqDemux import naming
 from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
-from TileSeqDemux.classify import LIES_IN, OFF_TILE, OVERLAP, POLICIES, RULES, STRICT, PairClassifier, Tally
+from TileSeqDemux.classify import DEFAULT_POLICY, LIES_IN, OFF_TILE, OVERLAP, POLICIES, RULES, STRICT, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
@@ -106,7 +106,7 @@ class RunSettings:
     """What the user chose for a run. A minimum coverage of None means the sheet's own."""
     threads: int = 1                    # for each bowtie2 process; there are two for a job
     min_cover: Optional[float] = None
-    ambiguous: str = "drop"
+    ambiguous: Optional[str] = None     # for a pair that more than one tile takes; None: the tile rule's own (see policy)
     tile_rule: str = LIES_IN             # which rule says what a tile a pair: see classify.RULES
     keep_tmp: bool = False              # keep the .tmp files of a job that failed, for looking at
     both_strands: bool = False          # align both strands, like tileseq_mut -rc
@@ -114,6 +114,11 @@ class RunSettings:
     bowtie2_build: str = "bowtie2-build"
     tool_version: str = ""              # tileseq_demux's own version, recorded and part of the fingerprint
     verify_all: bool = False            # --resume also re-reads the files of finished jobs, not only their sizes
+
+    @property
+    def policy(self):
+        """What is done with a pair that more than one tile takes: the setting, or else the default of the tile rule."""
+        return self.ambiguous if self.ambiguous is not None else DEFAULT_POLICY.get(self.tile_rule, "drop")
 
     def details(self, context=None):
         return {"threads": self.threads, "min_cover": self.min_cover, "ambiguous": self.ambiguous,
@@ -128,7 +133,7 @@ SETTINGS_RULES = RuleSet(
         Rule("min_cover_out_of_range", "min_cover must be above 0 and at most 1, not {min_cover}",
              lambda settings, context: settings.min_cover is not None and not 0 < settings.min_cover <= 1, REPORTS),
         Rule("unknown_ambiguous", "ambiguous must be one of {choices}, not {ambiguous!r}",
-             lambda settings, context: settings.ambiguous not in POLICIES, REPORTS),
+             lambda settings, context: settings.ambiguous is not None and settings.ambiguous not in POLICIES, REPORTS),
         Rule("unknown_tile_rule", "tile_rule must be one of {rules}, not {tile_rule!r}",
              lambda settings, context: settings.tile_rule not in RULES, REPORTS),
     ])
@@ -199,7 +204,7 @@ def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_til
         "cds_start": sheet.cds_start,
         "tiles": {number: [tile.start_aa, tile.end_aa] for number, tile in sheet.tiles.items()},
         "min_cover": effective_min_cover(sheet, settings),
-        "ambiguous": settings.ambiguous,
+        "ambiguous": settings.policy,
         "tile_rule": settings.tile_rule,
         "both_strands": settings.both_strands,
         "off_tile": off_tile,
@@ -310,7 +315,7 @@ class DemuxJob:
         self._log = log
         tiles = [sheet.tile_of(member) for member in group.members]
         self._tile_numbers = [tile.number for tile in tiles]
-        self._classifier = PairClassifier(tiles, sheet.cds_start, effective_min_cover(sheet, settings), settings.ambiguous,
+        self._classifier = PairClassifier(tiles, sheet.cds_start, effective_min_cover(sheet, settings), settings.policy,
                                           regions=list(sheet.tiles.values()), tile_rule=settings.tile_rule)
 
     def run(self):
@@ -493,7 +498,7 @@ class DemuxJobManager:
         pending = [job for job in self.plan.jobs if job not in done]
         self.folder.update_run_record(bowtie2=self._bowtie2_version, settings={
             "threads": self.settings.threads, "min_cover": effective_min_cover(self.sheet, self.settings),
-            "ambiguous": self.settings.ambiguous, "tile_rule": self.settings.tile_rule,
+            "ambiguous": self.settings.policy, "tile_rule": self.settings.tile_rule,
             "both_strands": self.settings.both_strands, "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
                       len(pending), len(done), self._bowtie2_version)
