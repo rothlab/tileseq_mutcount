@@ -796,8 +796,9 @@ class SettingsTests(RunTestCase):
         self.assertEqual(self.problems(ambiguous="sometimes"), ["ambiguous must be one of both, drop, not 'sometimes'"])
 
     def test_an_unknown_tile_rule_names_the_choices(self):
-        self.assertEqual(self.problems(tile_rule="loose"), ["tile_rule must be one of strict, lies-in, not 'loose'"])
-        for fine in ("strict", "lies-in"):
+        self.assertEqual(self.problems(tile_rule="loose"),
+                         ["tile_rule must be one of strict, lies-in, overlap, not 'loose'"])
+        for fine in ("strict", "lies-in", "overlap"):
             self.assertEqual(self.problems(tile_rule=fine), [])
 
     def test_the_tile_rule_is_lies_in_unless_the_settings_say_otherwise(self):
@@ -807,7 +808,7 @@ class SettingsTests(RunTestCase):
         self.assertEqual(self.problems(threads=0, min_cover=2, ambiguous="x", tile_rule="y"),
                          ["threads must be at least 1, not 0", "min_cover must be above 0 and at most 1, not 2",
                           "ambiguous must be one of both, drop, not 'x'",
-                          "tile_rule must be one of strict, lies-in, not 'y'"])
+                          "tile_rule must be one of strict, lies-in, overlap, not 'y'"])
 
     def test_the_message_counts_the_problems(self):
         with self.assertRaises(J.SettingsError) as one:

@@ -12,21 +12,27 @@ than that test is needed to say which of them a pair belongs to. The arithmetic 
 covers CDS positions begins to ends, and a mate has to cover min_map of them, where min_map is the minimum coverage
 times the tile's length, rounded up.
 
-Two rules say which tile takes a pair (RULES). With `strict`, the rule of tileseq_demux 1.x, a mate must also overlap the
+Three rules say which tile takes a pair (RULES). With `strict`, the rule of tileseq_demux 1.x, a mate must also overlap the
 tile by at least the minimum mapped length, so a tile takes a pair only if both mates pass both tests. With `lies-in` the
 pair goes to the tile it lies in, if that is a tile of the job: both mates lie in the same place (the tile of the sheet
 that each overlaps most) and pass tileseq_mut's own test for that tile, whatever they cover of it. Which reads count is
 then left to tileseq_mut, for pooled and unpooled samples alike. The demultiplexer only says which tile of the job a pair
 belongs to, and sets aside the pairs that belong to none.
 
+With `overlap` (tileseq_demux 3.0) a tile takes a pair if at least one mate overlaps it by at least one aligned base, and
+nothing else is asked: not tileseq_mut's reach test, not where the other mate lies, not the minimum coverage. A pair over
+two tiles is taken by both, which is the ambiguous case that a policy settles. tileseq_mut applies its own tests again to
+every tile file, so the demultiplexer only has to keep every pair that tileseq_mut would count.
+
 Categories: assigned:<tile>, r1_unmapped, r2_unmapped, both_unmapped, off_tile (no tile takes the pair) and ambiguous
-(more than one tile takes it, which only the strict rule can do; dropped by default, or written to every tile that takes it).
+(more than one tile takes it, which the strict and overlap rules can do; dropped by default, or written to every tile
+that takes it).
 
 An off-tile pair is also described: its region is the sheet tile each mate overlaps most, `mixed` when the mates lie in
-different places, or `outside_tiles`. With the strict rule the region is a label for the report: it never changes a
-pair's category or the files it is written to. With lies-in it is also the reason the pair was set aside: a tile that is
-not one of the job's (the pair belongs to another sample), `mixed`, `outside_tiles`, or a tile of the job (the pair lies
-in it but fails tileseq_mut's own test).
+different places, or `outside_tiles`. With the strict and overlap rules the region is a label for the report: it never
+changes a pair's category or the files it is written to. With lies-in it is also the reason the pair was set aside: a
+tile that is not one of the job's (the pair belongs to another sample), `mixed`, `outside_tiles`, or a tile of the job
+(the pair lies in it but fails tileseq_mut's own test).
 
 Standard library only; tiles and alignments are used by their attributes, so nothing here imports another module.
 """
@@ -43,7 +49,8 @@ OUTSIDE_TILES = "outside_tiles"     # a region label: the mate overlaps no tile 
 MIXED = "mixed"                     # a region label: the two mates lie in different places
 STRICT = "strict"                   # the tile rules; see the docstring
 LIES_IN = "lies-in"
-RULES = (STRICT, LIES_IN)
+OVERLAP = "overlap"
+RULES = (STRICT, LIES_IN, OVERLAP)
 CACHE_LIMIT = 1 << 20               # the most (position, span) pairs whose region a RegionMap remembers
 
 
@@ -97,6 +104,12 @@ class TileRule:
         overlap = min(first + alignment.span - 1, self._ends) - max(first, self._begins) + 1
         return reaches and overlap >= self._minimum
 
+    def overlaps(self, alignment):
+        """True if at least one aligned base of the mate lies in the tile. The span of the alignment counts and the length
+        of the read does not, so a soft-clipped end overlaps nothing."""
+        first = alignment.position - self._cds_start + 1          # the CDS position of the first aligned base
+        return min(first + alignment.span - 1, self._ends) - max(first, self._begins) + 1 >= 1
+
 
 class RegionMap:
     """Says where on the gene a mate lies. A region is the number of the sheet tile that the mate overlaps most (the
@@ -136,9 +149,10 @@ class RegionMap:
 
 class PairClassifier:
     """Puts read pairs into categories. `tiles` are the tiles of one job, each with number, begins, ends and
-    min_map(cover); `ambiguous` is "drop" or "both" and matters only to the strict rule. `regions` are all the tiles of
-    the sheet: with the strict rule they are optional and only label off-tile pairs; the lies-in rule needs them,
-    because it decides by them. `tile_rule` is one of RULES."""
+    min_map(cover); `ambiguous` is "drop" or "both" and matters to the strict and overlap rules, the two that can give a
+    pair to more than one tile. `regions` are all the tiles of the sheet: with the strict and overlap rules they are
+    optional and only label off-tile pairs; the lies-in rule needs them, because it decides by them. `tile_rule` is one
+    of RULES."""
 
     def __init__(self, tiles, cds_start, min_cover, ambiguous="drop", regions=None, tile_rule=STRICT):
         if ambiguous not in POLICIES:
@@ -154,7 +168,7 @@ class PairClassifier:
         self._outcomes = (self._off_tile, self._assigned, self._ambiguous)       # for no tile, one tile, several tiles
         self._by_number = {rule.number: rule for rule in self._rules}
         self._set_aside = {}                    # the off-tile Assignment of each region, made once (lies-in)
-        self._decide = self._strict if tile_rule == STRICT else self._lies_in
+        self._decide = {STRICT: self._strict, LIES_IN: self._lies_in, OVERLAP: self._overlap}[tile_rule]
 
     def classify(self, first, second):
         """The Assignment for a pair, given the Alignment of each mate or None where a mate did not align."""
@@ -177,6 +191,11 @@ class PairClassifier:
         if assignment is None:
             assignment = self._set_aside[region] = Assignment(OFF_TILE, (), region)
         return assignment
+
+    def _overlap(self, first, second):
+        """Every tile of the job that at least one mate overlaps: none, one, or several (the ambiguous policy decides)."""
+        hits = [rule.number for rule in self._rules if rule.overlaps(first) or rule.overlaps(second)]
+        return self._outcomes[min(len(hits), 2)](hits, first, second)
 
     def _off_tile(self, hits, first, second):
         if self._regions is None:

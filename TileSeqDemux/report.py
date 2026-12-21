@@ -40,7 +40,8 @@ AMBIGUOUS_TEXT = {"drop": "dropped, written to no tile", "both": "written to eve
 OFF_TILE_TEXT = {True: f"every pair that goes to no tile is written to {naming.OFF_TILE_FOLDER}/",
                  False: "not written (--no-off-tile), only counted"}
 TILE_RULE_TEXT = {classify.STRICT: "strict: each mate must overlap the tile by the minimum coverage",
-                  classify.LIES_IN: "lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes"}
+                  classify.LIES_IN: "lies-in: the pair goes to the tile it lies in, if tileseq_mut's own test passes",
+                  classify.OVERLAP: "overlap: the pair goes to every tile of its job that at least one mate overlaps"}
 UNASSIGNED_CATEGORIES = (classify.R1_UNMAPPED, classify.R2_UNMAPPED, classify.BOTH_UNMAPPED, classify.OFF_TILE,
                          classify.AMBIGUOUS)
 REGION_MEANING = {classify.MIXED: "the two mates lie in different places",

@@ -44,15 +44,15 @@ def classifier(tile_rule, ambiguous="drop", regions=True):
 
 
 class SettingTests(unittest.TestCase):
-    def test_the_rules_are_strict_and_lies_in(self):
-        self.assertEqual(C.RULES, ("strict", "lies-in"))
+    def test_the_rules_are_strict_lies_in_and_overlap(self):
+        self.assertEqual(C.RULES, ("strict", "lies-in", "overlap"))
 
     def test_the_strict_rule_is_the_default_and_needs_no_regions(self):
         pair = C.PairClassifier(JOB_TILES, CDS_START, 0.9).classify(FULL, FULL)
         self.assertEqual(pair.category, "assigned:12")
 
     def test_an_unknown_rule_is_refused_and_the_choices_are_named(self):
-        with self.assertRaisesRegex(ValueError, r"tile_rule must be one of \['strict', 'lies-in'\], not 'loose'"):
+        with self.assertRaisesRegex(ValueError, r"tile_rule must be one of \['strict', 'lies-in', 'overlap'\], not 'loose'"):
             C.PairClassifier(JOB_TILES, CDS_START, 0.9, tile_rule="loose")
 
     def test_the_lies_in_rule_needs_the_regions(self):

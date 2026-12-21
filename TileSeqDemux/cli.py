@@ -183,11 +183,13 @@ class DemuxLauncher:
         parser.add_argument("--min-cover", type=float, help="override the sheet's Minimum coverage")
         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default="drop",
                             help="what to do with pairs that pass the test of two tiles (default: drop; only the strict "
-                                 "tile rule has such pairs)")
+                                 "and overlap tile rules have such pairs)")
         parser.add_argument("--tile-rule", choices=RULES, default=LIES_IN,
                             help="what says which tile takes a pair: lies-in (the pair goes to the tile it lies in, if "
-                                 "tileseq_mut's own test passes for it) or strict (each mate must also overlap the tile "
-                                 "by the minimum coverage, as in 1.x); default: lies-in")
+                                 "tileseq_mut's own test passes for it), strict (each mate must also overlap the tile "
+                                 "by the minimum coverage, as in 1.x) or overlap (the pair goes to every tile of its index "
+                                 "group that at least one mate overlaps by one aligned base, with no other test; "
+                                 "--min-cover is not used); default: lies-in")
         parser.add_argument("--rc", action="store_true", help="align both strands for both mates, like tileseq_mut -rc")
         off_tile = parser.add_mutually_exclusive_group()
         off_tile.add_argument("--no-off-tile", action="store_true",

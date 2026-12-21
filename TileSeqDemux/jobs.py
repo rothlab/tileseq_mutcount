@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Tuple
 
 from TileSeqDemux import naming
 from TileSeqDemux.align import AlignerError, AlignmentFormatError, MateAligner, ReferenceIndex, aligner_version
-from TileSeqDemux.classify import LIES_IN, OFF_TILE, POLICIES, RULES, STRICT, PairClassifier, Tally
+from TileSeqDemux.classify import LIES_IN, OFF_TILE, OVERLAP, POLICIES, RULES, STRICT, PairClassifier, Tally
 from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
@@ -497,6 +497,9 @@ class DemuxJobManager:
             "both_strands": self.settings.both_strands, "off_tile": self.plan.has_off_tile}, **self._code_fields(mode))
         self.log.info("run %s: %d jobs, %d to run, %d already complete; %s", mode.value, len(self.plan.jobs),
                       len(pending), len(done), self._bowtie2_version)
+        if self.settings.tile_rule == OVERLAP:
+            self.log.info("tile rule overlap: a pair goes to every tile of its job that a mate overlaps; "
+                          "the minimum coverage and tileseq_mut's reach test are not used")
         results = [self._run_one(job) for job in pending]
         return RunResult(results=results, skipped=[job for job in self.plan.jobs if job in done])
 
