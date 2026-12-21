@@ -52,7 +52,7 @@ PAIRS = [
     ("3 a pair of the next tile, overlapping A's end", mate(308), mate(311), (), (), ("3",)),
     ("4 a pair of tile B, in A's raw file", mate(839), mate(842), ("9",), ("9",), ("9",)),
     ("5 a pair in tile 6", mate(527), mate(530), (), (), ()),
-    ("6 a long fragment, R1 over A and R2 over B", mate(194), mate(840), (), (), ("3", "9")),
+    ("6 reads far apart, R1 over A and R2 over B", mate(194), mate(840), (), (), ("3", "9")),
     ("7 upstream of A, R2 overlapping A by 6 bases", mate(60), mate(69), (), (), ("3",)),
 ]
 
