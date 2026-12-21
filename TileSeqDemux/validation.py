@@ -3,6 +3,7 @@
     ToolChecker           are bowtie2 and bowtie2-build installed and runnable?
     FastqFolderChecker    does each shared sample have exactly one R1 and one R2 file, and no clashing files?
     DemuxInputsValidator  runs those two checks and the SheetReader, and reports everything together
+    TileGeometryChecker   warns about a job whose two tiles lie so close that one pair can be counted for both (ticket 3.3)
     InputValidationError  what DemuxInputsValidator raises; its message lists every problem by section
 
 The command line calls DemuxInputsValidator first and does nothing else until it passes. The three checks are
@@ -21,8 +22,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from TileSeqDemux import naming
+from TileSeqDemux.fastq import longest_read
 from TileSeqDemux.rules import Rule, RuleSet
-from TileSeqDemux.sheet import SheetError, SheetReader
+from TileSeqDemux.sheet import TILE_DISTANCE_RULES, SheetError, SheetReader, TileDistance
 
 
 class InputValidationError(Exception):
@@ -233,4 +235,42 @@ class DemuxInputsValidator:
         if self._output_dir is None:
             return []
         return self._output.check(self._fastq_dir, self._output_dir)
+
+
+class TileGeometryChecker:
+    """Warns about a job whose two tiles lie so close that tileseq_mut can count one pair for both (ticket 3.3).
+
+    It only warns, and it is a look and not a proof: the tiles are compared by where they lie on the gene (their start and
+    end), on the assumption that they are laid out along it, and never by their numbers. The longest read of a job is
+    taken from the first records of its R1 and R2 files, unless the read length is given. The minimum coverage is the
+    sheet's, because that is what tileseq_mut will use."""
+    RECORDS = 1000
+
+    def __init__(self, read_length=None, measure=None):
+        self._read_length = read_length
+        self._measure = measure or longest_read
+
+    def check(self, sheet, folder):
+        """The warnings, in the order of the jobs: empty when no job has tiles that lie too close."""
+        files = naming.group_by_sample_id(sorted(os.listdir(folder)))
+        warnings = []
+        for group in sheet.groups:
+            length = self._length_of(group.shared, files, folder)
+            if length is None:
+                warnings.append("job %s: the read length could not be taken from the first reads of its files, so the "
+                                "distance between its tiles was not checked (--read-length gives it)" % group.shared)
+                continue
+            tiles = [sheet.tile_of(member) for member in group.members]
+            for first, second in itertools.combinations(tiles, 2):
+                distance = TileDistance(group.shared, first, second, length, sheet.min_cover)
+                warnings += TILE_DISTANCE_RULES.check(distance).warnings
+        return warnings
+
+    def _length_of(self, shared, files, folder):
+        if self._read_length is not None:
+            return self._read_length
+        lengths = [self._measure(os.path.join(folder, name), self.RECORDS)
+                   for mate in (1, 2) for name in files.get(shared, []) if naming.is_mate_file(name, shared, mate)]
+        lengths = [length for length in lengths if length is not None]
+        return max(lengths) if lengths else None
     

@@ -100,6 +100,71 @@ class Tile:
         return math.ceil((self.ends - self.begins) * min_cover)
 
 
+def bases_between(first, second):
+    """The bases of the gene that lie between two tiles, by where the tiles lie and not by their numbers: from the end of
+    the one that comes first to the start of the other. It is 0 when they touch and negative when they overlap."""
+    earlier, later = sorted((first, second), key=lambda tile: (tile.begins, tile.ends))
+    return later.begins - earlier.ends - 1
+
+
+@dataclass(frozen=True)
+class TileDistance:
+    """How far apart the two tiles of a job lie, and so whether one pair can be counted by tileseq_mut for both of them.
+
+    tileseq_mut counts a pair for a tile when both reads end far enough into it: the end of the read must lie at least the
+    tile's minimum mapped length past its start. A read that overlaps the end of the earlier tile by one base ends at most
+    `read_length - 1` bases further on, so it reaches the later tile only if the bases between the tiles are at most
+    `read_length - minimum - 2`, where `minimum` is the minimum mapped length of the later tile. Such a pair adds to the
+    depth of both samples. The limit was checked against TileRule.reaches for read lengths of 150, 151 and 250."""
+    job: str
+    tile_a: Tile
+    tile_b: Tile
+    read_length: int
+    min_cover: float
+
+    def _ordered(self):
+        return sorted((self.tile_a, self.tile_b), key=lambda tile: (tile.begins, tile.ends))
+
+    @property
+    def gap(self):
+        return bases_between(self.tile_a, self.tile_b)
+
+    @property
+    def minimum(self):
+        return self._ordered()[1].min_map(self.min_cover)
+
+    @property
+    def limit(self):
+        return self.read_length - self.minimum - 2
+
+    @property
+    def too_close(self):
+        return self.gap <= self.limit
+
+    def details(self, context=None):
+        earlier, later = self._ordered()
+        return {"job": self.job, "earlier": earlier.number, "later": later.number, "gap": self.gap, "overlap": -self.gap,
+                "limit": self.limit, "read_length": self.read_length, "minimum": self.minimum}
+
+
+TILE_DISTANCE_RULES = RuleSet(
+    details=("job", "earlier", "later", "gap", "overlap", "limit", "read_length", "minimum"),
+    rules=[
+        Rule("tiles_overlap",
+             "job {job}: tile {earlier} and tile {later} overlap by {overlap} bases. tileseq_mut can count one pair for "
+             "both tiles when the gap is {limit} bases or less ({read_length}-base reads, minimum mapped length {minimum} "
+             "for tile {later}), and the pair then adds to the depth of both samples. The tiles are compared by where "
+             "they lie on the gene.",
+             lambda distance, context: distance.gap < 0 and distance.too_close, WARNS),
+        Rule("tiles_close",
+             "job {job}: only {gap} bases of the gene lie between tile {earlier} and tile {later}. tileseq_mut can count "
+             "one pair for both tiles when there are {limit} or fewer ({read_length}-base reads, minimum mapped length "
+             "{minimum} for tile {later}), and the pair then adds to the depth of both samples. The tiles are compared by "
+             "where they lie on the gene.",
+             lambda distance, context: 0 <= distance.gap and distance.too_close, WARNS),
+    ])
+
+
 @dataclass(frozen=True)
 class Sample:
     sample_id: str

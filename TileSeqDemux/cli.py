@@ -19,11 +19,11 @@ import sys
 
 from TileSeqDemux import __version__
 from TileSeqDemux.align import AlignerError
-from TileSeqDemux.classify import LIES_IN, POLICIES, RULES
+from TileSeqDemux.classify import DEFAULT_POLICY, LIES_IN, POLICIES, RULES
 from TileSeqDemux.jobs import LOGGER_NAME, DemuxJobManager, JobFailed, RunCancelled, RunSettings, SettingsError
 from TileSeqDemux.output import AlreadyComplete, OutputFolder, OutputFolderError, OutputPlan, PlanError, RunMode
 from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher, repository_state
-from TileSeqDemux.validation import DemuxInputsValidator, InputValidationError
+from TileSeqDemux.validation import DemuxInputsValidator, InputValidationError, TileGeometryChecker
 
 PROGRAM = "tileseq_demux"
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -160,6 +160,17 @@ class _Parser(argparse.ArgumentParser):
         return f"{flag} (did you mean {close[0]}?)" if close else flag
 
 
+def _whole_number_from_1(text):
+    """argparse type: a whole number of at least 1."""
+    try:
+        number = int(text)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of at least 1")
+    return number
+
+
 class DemuxLauncher:
     """Runs one tileseq_demux command line. `tool_checker` replaces the check for bowtie2 in tests."""
 
@@ -181,6 +192,9 @@ class DemuxLauncher:
         parser.add_argument("--threads", type=int, default=1,
                             help="threads for each bowtie2 process; there are two for a job")
         parser.add_argument("--min-cover", type=float, help="override the sheet's Minimum coverage")
+        parser.add_argument("--read-length", type=_whole_number_from_1,
+                            help="the read length of the data, for the warning about two tiles of a group that lie too "
+                                 "close; by default the longest of the first 1,000 reads of the files of each group")
         parser.add_argument("--ambiguous", choices=sorted(POLICIES), default=None,
                             help="what to do with a pair that more than one tile takes: both (write it to the files of "
                                  "every tile that takes it) or drop (write it to no tile); only the strict and overlap tile "
@@ -269,6 +283,8 @@ class DemuxLauncher:
         if not sheet.needs_demultiplexing:
             print("nothing to do: no samples share an index")
             return
+        for warning in self._tile_distance_warnings(sheet, args):
+            print("warning:", warning)
         if args.off_tile:
             print("warning: --off-tile does nothing now: the off-tile files are written by default "
                   "(--no-off-tile skips them)")
@@ -291,6 +307,15 @@ class DemuxLauncher:
         RunFinisher(sheet, plan, folder, args.fastq, settings, checker=checker, checksums=args.checksums,
                     command=command).finish(result)
         self._print_summary(folder, plan, result)
+
+    @staticmethod
+    def _tile_distance_warnings(sheet, args):
+        """Warnings about jobs whose tiles lie so close that one pair can be counted for both. Only when a pair can be
+        written to both tiles: with the lies-in rule, or the policy drop, no pair is."""
+        policy = args.ambiguous or DEFAULT_POLICY.get(args.tile_rule, "drop")
+        if args.tile_rule == LIES_IN or policy != "both":
+            return []
+        return TileGeometryChecker(read_length=args.read_length).check(sheet, args.fastq)
 
     @staticmethod
     def _print_summary(folder, plan, result):

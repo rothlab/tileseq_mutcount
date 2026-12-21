@@ -3,6 +3,7 @@
     ReadPair          one read pair: its ID, and its R1 and R2 records exactly as they were read
     FastqPairReader   reads an R1 file and an R2 file in step, one pair at a time, and checks what it reads
     TileOutputs       the gzip files a job writes, an R1 and an R2 file for each key (an output sample)
+    longest_read      the length of the longest of the first reads of a file, for the check of ticket 3.3
 
 A record is four lines. The reader keeps them as bytes and never decodes or rebuilds them, so what is written is
 byte for byte what was read. Only one pair is in memory at a time. As in the prototype, the read ID is the first
@@ -24,6 +25,24 @@ from typing import NamedTuple
 
 class FastqFormatError(Exception):
     """A FASTQ file is not what a read pair needs. The message names the file and the record."""
+
+
+def longest_read(path, records=1000):
+    """The length of the longest of the first `records` reads of a gzip FASTQ file, or None when it has none or cannot be
+    read at all. This is a look at the file and not a check of it: only the sequence lines are measured, and a file that
+    breaks after some reads gives the longest of those."""
+    longest = None
+    try:
+        with gzip.open(path, "rb") as handle:
+            for number, line in enumerate(handle):
+                if number >= 4 * records:
+                    break
+                if number % 4 == 1:
+                    length = len(line.rstrip(b"\r\n"))
+                    longest = length if longest is None or length > longest else longest
+    except (OSError, EOFError, zlib.error):
+        pass
+    return longest
 
 
 class ReadPair(NamedTuple):

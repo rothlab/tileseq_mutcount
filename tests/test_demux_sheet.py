@@ -270,6 +270,7 @@ class RuleTests(unittest.TestCase):
         sample_context = S.SampleContext(known_samples={"97": None}, tiles={"1": S.Tile("1", 2, 13)})
         pair_context = S.PairContext(seen={("97", "193")}, owners={"193": ("96", 4)})
         no_row_above = dict(above_has_content=False)
+        distance = lambda tile: S.TileDistance("97", S.Tile("1", 2, 13), tile, 151, 0.9)       # tile 1 is CDS 4 to 39
         return [
             (S.TILE_RULES, S.TileRow("1", "x", "13"), {}, ["not_numbers"], True),
             (S.TILE_RULES, S.TileRow("1", "5", "3"), {}, ["bad_range"], True),
@@ -310,6 +311,9 @@ class RuleTests(unittest.TestCase):
             (S.CDS_RULES, cds(start=100, end=1300, cds_length=1201), None, ["length_not_multiple_of_3"], False),
             (S.CDS_RULES, cds(start=100, end=1299, cds_length=1200), None, [], False),
             (S.CDS_RULES, cds(start=100, end=None, cds_length=1401), None, [], False),
+            (S.TILE_DISTANCE_RULES, distance(S.Tile("2", 14, 25)), None, ["tiles_close"], False),
+            (S.TILE_DISTANCE_RULES, distance(S.Tile("3", 10, 20)), None, ["tiles_overlap"], False),
+            (S.TILE_DISTANCE_RULES, distance(S.Tile("12", 373, 396)), None, [], False),
         ]
 
     def test_each_subject_breaks_exactly_the_rules_it_was_built_to_break(self):
