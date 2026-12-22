@@ -19,10 +19,11 @@ import sys
 
 from TileSeqDemux import __version__
 from TileSeqDemux.align import AlignerError
-from TileSeqDemux.classify import DEFAULT_POLICY, LIES_IN, POLICIES, RULES
+from TileSeqDemux.classify import DEFAULT_POLICY, LIES_IN, OVERLAP, POLICIES, RULES, STRICT
 from TileSeqDemux.jobs import LOGGER_NAME, DemuxJobManager, JobFailed, RunCancelled, RunSettings, SettingsError
 from TileSeqDemux.output import AlreadyComplete, OutputFolder, OutputFolderError, OutputPlan, PlanError, RunMode
 from TileSeqDemux.report import IntegrityChecker, IntegrityError, ReportError, RunFinisher, repository_state
+from TileSeqDemux.sheet import switch_notice
 from TileSeqDemux.validation import DemuxInputsValidator, InputValidationError, TileGeometryChecker
 
 PROGRAM = "tileseq_demux"
@@ -283,8 +284,9 @@ class DemuxLauncher:
         if not sheet.needs_demultiplexing:
             print("nothing to do: no samples share an index")
             return
-        for warning in self._tile_distance_warnings(sheet, args):
-            print("warning:", warning)
+        close_jobs, messages = self._tile_distance_messages(sheet, args)
+        for message in messages:
+            print(message)
         if args.off_tile:
             print("warning: --off-tile does nothing now: the off-tile files are written by default "
                   "(--no-off-tile skips them)")
@@ -296,12 +298,13 @@ class DemuxLauncher:
         settings = RunSettings(threads=args.threads, min_cover=args.min_cover, ambiguous=args.ambiguous,
                                tile_rule=args.tile_rule,
                                keep_tmp=args.keep_tmp, both_strands=args.rc, bowtie2=args.bowtie2,
-                               bowtie2_build=args.bowtie2_build, verify_all=args.verify_all, tool_version=__version__)
+                               bowtie2_build=args.bowtie2_build, verify_all=args.verify_all, tool_version=__version__,
+                               read_length=args.read_length)
         checker = None if args.skip_verify else IntegrityChecker(folder.path)
         manager = DemuxJobManager(sheet, plan, folder, args.fastq, settings,
                                   integrity_check=checker.check_job if checker else None,
                                   finished_check=checker.problems_in_finished_job if checker else None,
-                                  code_state=repository_state)
+                                  code_state=repository_state, close_jobs=close_jobs)
         mode = next((MODES[name] for name in MODES if getattr(args, name)), RunMode.NEW)
         result = manager.run(mode)
         RunFinisher(sheet, plan, folder, args.fastq, settings, checker=checker, checksums=args.checksums,
@@ -309,13 +312,20 @@ class DemuxLauncher:
         self._print_summary(folder, plan, result)
 
     @staticmethod
-    def _tile_distance_warnings(sheet, args):
-        """Warnings about jobs whose tiles lie so close that one pair can be counted for both. Only when a pair can be
-        written to both tiles: with the lies-in rule, or the policy drop, no pair is."""
+    def _tile_distance_messages(sheet, args):
+        """(close_jobs, messages) about the jobs whose tiles lie so close that one pair can be counted for both. With the
+        overlap rule such a job uses lies-in instead, whatever the policy, and there is a notice for each. With the strict
+        rule and the policy both the jobs only get a warning. With lies-in, or strict and drop, no pair is written to two
+        tiles and nothing is checked."""
         policy = args.ambiguous or DEFAULT_POLICY.get(args.tile_rule, "drop")
-        if args.tile_rule == LIES_IN or policy != "both":
-            return []
-        return TileGeometryChecker(read_length=args.read_length).check(sheet, args.fastq)
+        checker = TileGeometryChecker(read_length=args.read_length)
+        if args.tile_rule == OVERLAP:
+            close, warnings = checker.close_jobs(sheet, args.fastq)
+            return close, ["warning: " + warning for warning in warnings] + [
+                "notice: " + switch_notice(distances[0]) for distances in close.values()]
+        if args.tile_rule == STRICT and policy == "both":
+            return {}, ["warning: " + warning for warning in checker.check(sheet, args.fastq)]
+        return {}, []
 
     @staticmethod
     def _print_summary(folder, plan, result):

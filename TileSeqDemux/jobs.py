@@ -42,6 +42,8 @@ from TileSeqDemux.fastq import FastqFormatError, FastqPairReader, TileOutputs
 from TileSeqDemux.output import FolderState, OutputFolderError, RunMode
 from TileSeqDemux.report import IntegrityError
 from TileSeqDemux.rules import REPORTS, Rule, RuleSet
+from TileSeqDemux.sheet import switch_notice
+from TileSeqDemux.validation import TileGeometryChecker
 
 LOGGER_NAME = "tileseq_demux"
 LOG_FILE_NAME = "demux.log"
@@ -114,6 +116,7 @@ class RunSettings:
     bowtie2_build: str = "bowtie2-build"
     tool_version: str = ""              # tileseq_demux's own version, recorded and part of the fingerprint
     verify_all: bool = False            # --resume also re-reads the files of finished jobs, not only their sizes
+    read_length: Optional[int] = None   # the read length of the data (--read-length); None: taken from the files
 
     @property
     def policy(self):
@@ -196,16 +199,17 @@ def effective_min_cover(sheet, settings):
     return sheet.min_cover if settings.min_cover is None else settings.min_cover
 
 
-def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_tile=False):
+def job_fingerprint(sheet, group, raw_inputs, settings, bowtie2_version, off_tile=False, tile_rule=None):
     """What a finished job's result depends on, and a digest of it. `raw_inputs` is {"R1": [name, size], "R2": [...]};
-    `off_tile` says whether the job also writes the pairs that go to no tile."""
+    `off_tile` says whether the job also writes the pairs that go to no tile; `tile_rule` is the rule that this job uses
+    when it is not the one of the settings (a job whose tiles lie too close uses lies-in instead of overlap)."""
     components = {
         "sequence_sha256": hashlib.sha256(sheet.sequence.encode()).hexdigest(),
         "cds_start": sheet.cds_start,
         "tiles": {number: [tile.start_aa, tile.end_aa] for number, tile in sheet.tiles.items()},
         "min_cover": effective_min_cover(sheet, settings),
         "ambiguous": settings.policy,
-        "tile_rule": settings.tile_rule,
+        "tile_rule": tile_rule or settings.tile_rule,
         "both_strands": settings.both_strands,
         "off_tile": off_tile,
         "bowtie2": bowtie2_version,
@@ -307,7 +311,7 @@ class DemuxJob:
     the manager. Anything that goes wrong raises, and the manager deals with the folder."""
     CHECK_EVERY = 1_000_000      # pairs between a progress line and a check that bowtie2 has not died
 
-    def __init__(self, job, sheet, group, files, reference_prefix, settings, log):
+    def __init__(self, job, sheet, group, files, reference_prefix, settings, log, tile_rule=None):
         self.job = job
         self.files = files
         self._reference_prefix = reference_prefix
@@ -316,7 +320,7 @@ class DemuxJob:
         tiles = [sheet.tile_of(member) for member in group.members]
         self._tile_numbers = [tile.number for tile in tiles]
         self._classifier = PairClassifier(tiles, sheet.cds_start, effective_min_cover(sheet, settings), settings.policy,
-                                          regions=list(sheet.tiles.values()), tile_rule=settings.tile_rule)
+                                          regions=list(sheet.tiles.values()), tile_rule=tile_rule or settings.tile_rule)
 
     def run(self):
         """Do the pass and return a JobResult, or raise."""
@@ -430,10 +434,13 @@ class DemuxJobManager:
     raises if the files cannot be trusted. `finished_check(job, record)`, if given, is used when --resume is asked to
     re-read the finished jobs too (settings.verify_all). It returns a list of problems, empty when the files are fine.
     `code_state()`, if given, returns {"commit", "dirty"} for the code that is running. Each start of the run is then
-    recorded in the run record, and --resume warns when the run was last worked on with other code."""
+    recorded in the run record, and --resume warns when the run was last worked on with other code.
+    `close_jobs`, if given, is {job: [TileDistance, ...]} for the jobs whose tiles lie so close that one pair could be
+    written to both: with the overlap rule they use lies-in instead. By default it is worked out from the raw files when
+    it is needed."""
 
     def __init__(self, sheet, plan, folder, raw_folder, settings=None, integrity_check=None, finished_check=None,
-                 code_state=None):
+                 code_state=None, close_jobs=None):
         self.sheet = sheet
         self.plan = plan
         self.folder = folder
@@ -442,6 +449,7 @@ class DemuxJobManager:
         self._integrity_check = integrity_check
         self._finished_check = finished_check
         self._code_state = code_state
+        self._close_jobs = close_jobs
         self._groups = {group.shared: group for group in sheet.groups}
         self._bowtie2_version = None
         self._reference = None
@@ -459,6 +467,22 @@ class DemuxJobManager:
         self.folder.prepare(mode)
         with self._file_log(), _cancel_on_sigterm():
             return self._run_jobs(mode)
+
+    # -- the rule of a job --------------------------------------------------------------------------------------
+    @property
+    def close_jobs(self):
+        """{job: [TileDistance, ...]} for the jobs whose tiles lie too close for the overlap rule. Empty for other rules."""
+        if self._close_jobs is None:
+            self._close_jobs = {}
+            if self.settings.tile_rule == OVERLAP:
+                self._close_jobs = TileGeometryChecker(read_length=self.settings.read_length).close_jobs(
+                    self.sheet, self.raw_folder)[0]
+        return self._close_jobs
+
+    def tile_rule_of(self, job):
+        """The rule that a job uses: the one asked for, except that a job whose tiles lie too close uses lies-in instead of
+        overlap, because with overlap nearly every pair of such a job goes to both tiles."""
+        return LIES_IN if job in self.close_jobs else self.settings.tile_rule
 
     # -- resuming -----------------------------------------------------------------------------------------------
     def _refuse_unless_resumable(self):
@@ -505,6 +529,11 @@ class DemuxJobManager:
         if self.settings.tile_rule == OVERLAP:
             self.log.info("tile rule overlap: a pair goes to every tile of its job that a mate overlaps; "
                           "the minimum coverage and tileseq_mut's reach test are not used")
+        for job in pending:
+            for distance in self.close_jobs.get(job, [])[:1]:
+                self.log.warning("%s", switch_notice(distance))
+        if self.close_jobs:
+            self.folder.update_run_record(jobs_using_lies_in=sorted(self.close_jobs))
         results = [self._run_one(job) for job in pending]
         return RunResult(results=results, skipped=[job for job in self.plan.jobs if job in done])
 
@@ -540,11 +569,15 @@ class DemuxJobManager:
         fingerprint = self._fingerprint(job)
         self.log.info("job %s: started, reading %s and %s", job, *self.plan.raw_pairs[job])
         result = DemuxJob(job, self.sheet, self._groups[job], files, self._reference_index().prefix, self.settings,
-                          self.log).run()
+                          self.log, tile_rule=self.tile_rule_of(job)).run()
         if self._integrity_check is not None:
             self._integrity_check(job, files, result)
         self.folder.commit_job(job)
-        self.folder.write_job_record(job, result.to_record(fingerprint, started, _timestamp()))
+        record = result.to_record(fingerprint, started, _timestamp())
+        record["tile_rule"] = self.tile_rule_of(job)
+        if job in self.close_jobs:
+            record["tile_rule_note"] = switch_notice(self.close_jobs[job][0])
+        self.folder.write_job_record(job, record)
         self.folder.note_progress()
         self.log.info("job %s: complete, %s pairs, %s assigned, %s unassigned, %.0f s", job,
                       f"{result.tally['pairs_in']:,}", f"{result.tally['assigned']:,}", f"{result.tally['unassigned']:,}",
@@ -593,7 +626,7 @@ class DemuxJobManager:
         raw_inputs = {f"R{mate}": [name, os.path.getsize(os.path.join(self.raw_folder, name))]
                       for mate, name in enumerate(self.plan.raw_pairs[job], 1)}
         return job_fingerprint(self.sheet, self._groups[job], raw_inputs, self.settings, self._bowtie2_version,
-                               off_tile=bool(self.plan.off_tile_files(job)))
+                               off_tile=bool(self.plan.off_tile_files(job)), tile_rule=self.tile_rule_of(job))
 
     @contextmanager
     def _file_log(self):

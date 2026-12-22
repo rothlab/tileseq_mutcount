@@ -324,7 +324,7 @@ class RunTests(CliTestCase):
         return path
 
     def test_a_job_with_tiles_that_touch_is_warned_about_and_the_run_goes_on(self):
-        code, out, err = self.run_command("--tile-rule", "overlap", sheet=self.close_sheet())
+        code, out, err = self.run_command("--tile-rule", "strict", "--ambiguous", "both", sheet=self.close_sheet())
         self.assertEqual((code, err), (0, ""))
         self.assertIn("warning: job 97: only 0 bases of the gene lie between tile 1 and tile 12", out)
         self.assertIn("(72-base reads, minimum mapped length 45 for tile 12)", out)
@@ -332,7 +332,8 @@ class RunTests(CliTestCase):
         self.assertNotIn("warning: job 98", out)
 
     def test_the_warning_comes_in_a_dry_run_and_nothing_is_written(self):
-        code, out, _ = self.run_command("--tile-rule", "overlap", "--dry-run", sheet=self.close_sheet())
+        code, out, _ = self.run_command("--tile-rule", "strict", "--ambiguous", "both", "--dry-run",
+                                        sheet=self.close_sheet())
         self.assertEqual(code, 0)
         self.assertIn("warning: job 97", out)
         self.assertFalse(os.path.exists(self.out))
@@ -347,7 +348,7 @@ class RunTests(CliTestCase):
         self.assertNotIn("warning: job", out)
 
     def test_the_policy_drop_gives_no_warning(self):
-        _, out, _ = self.run_command("--tile-rule", "overlap", "--ambiguous", "drop", sheet=self.close_sheet())
+        _, out, _ = self.run_command("--tile-rule", "strict", "--ambiguous", "drop", sheet=self.close_sheet())
         self.assertNotIn("warning: job", out)
 
     def test_the_lies_in_rule_gives_no_warning_even_when_both_is_asked_for(self):
@@ -362,7 +363,8 @@ class RunTests(CliTestCase):
         self.assertIn("warning: job 97", out)
 
     def test_the_read_length_can_be_given(self):
-        _, out, _ = self.run_command("--tile-rule", "overlap", "--read-length", "151", "--dry-run", sheet=self.close_sheet())
+        _, out, _ = self.run_command("--tile-rule", "strict", "--ambiguous", "both", "--read-length", "151", "--dry-run",
+                                     sheet=self.close_sheet())
         self.assertIn("(151-base reads", out)
 
     def test_a_short_read_length_gives_no_warning(self):

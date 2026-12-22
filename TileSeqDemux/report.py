@@ -393,9 +393,18 @@ class RunFinisher:
                 ("bowtie2", first.get("fingerprint", {}).get("components", {}).get("bowtie2", UNKNOWN)),
                 ("generated", _timestamp()), ("parameter sheet", self._sheet_path() or UNKNOWN),
                 ("raw FASTQ folder", self.raw_folder), ("strands", STRANDS[self.settings.both_strands]),
-                ("minimum coverage", cover), ("tile rule", TILE_RULE_TEXT[self.settings.tile_rule]),
+                ("minimum coverage", cover), ("tile rule", self._tile_rule_text(records)),
                 ("ambiguous pairs", AMBIGUOUS_TEXT[self.settings.policy]),
                 ("off-tile pairs", OFF_TILE_TEXT[self.plan.has_off_tile])]
+
+    def _tile_rule_text(self, records):
+        """The tile rule, and the jobs that use lies-in instead of it because their tiles lie too close."""
+        text = TILE_RULE_TEXT[self.settings.tile_rule]
+        switched = sorted(job for job, record in records.items()
+                          if record.get("tile_rule", self.settings.tile_rule) != self.settings.tile_rule)
+        if switched:
+            text += "; the jobs " + ", ".join(switched) + " use lies-in instead, because their tiles lie too close"
+        return text
 
     def _run_record(self, records, repository, result):
         totals = {name: sum(record["tally"][name] for record in records.values())

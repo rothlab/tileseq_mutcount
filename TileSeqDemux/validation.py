@@ -245,26 +245,46 @@ class TileGeometryChecker:
     taken from the first records of its R1 and R2 files, unless the read length is given. The minimum coverage is the
     sheet's, because that is what tileseq_mut will use."""
     RECORDS = 1000
+    UNREADABLE = ("job %s: the read length could not be taken from the first reads of its files, so the distance between "
+                  "its tiles was not checked (--read-length gives it)")
 
     def __init__(self, read_length=None, measure=None):
         self._read_length = read_length
         self._measure = measure or longest_read
 
-    def check(self, sheet, folder):
-        """The warnings, in the order of the jobs: empty when no job has tiles that lie too close."""
+    def distances(self, sheet, folder):
+        """(job, TileDistance) for every pair of tiles of every job, in the order of the jobs; (job, None) for a job whose
+        read length cannot be taken."""
         files = naming.group_by_sample_id(sorted(os.listdir(folder)))
-        warnings = []
         for group in sheet.groups:
             length = self._length_of(group.shared, files, folder)
             if length is None:
-                warnings.append("job %s: the read length could not be taken from the first reads of its files, so the "
-                                "distance between its tiles was not checked (--read-length gives it)" % group.shared)
+                yield group.shared, None
                 continue
             tiles = [sheet.tile_of(member) for member in group.members]
             for first, second in itertools.combinations(tiles, 2):
-                distance = TileDistance(group.shared, first, second, length, sheet.min_cover)
+                yield group.shared, TileDistance(group.shared, first, second, length, sheet.min_cover)
+
+    def check(self, sheet, folder):
+        """The warnings, in the order of the jobs: empty when no job has tiles that lie too close."""
+        warnings = []
+        for job, distance in self.distances(sheet, folder):
+            if distance is None:
+                warnings.append(self.UNREADABLE % job)
+            else:
                 warnings += TILE_DISTANCE_RULES.check(distance).warnings
         return warnings
+
+    def close_jobs(self, sheet, folder):
+        """({job: [TileDistance, ...]} for the jobs with a pair of tiles that lie too close, and the warnings for the jobs
+        whose read length could not be taken, which are left as they are asked)."""
+        close, warnings = {}, []
+        for job, distance in self.distances(sheet, folder):
+            if distance is None:
+                warnings.append(self.UNREADABLE % job)
+            elif distance.too_close:
+                close.setdefault(job, []).append(distance)
+        return close, warnings
 
     def _length_of(self, shared, files, folder):
         if self._read_length is not None:

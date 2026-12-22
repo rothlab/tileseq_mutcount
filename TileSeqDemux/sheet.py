@@ -165,6 +165,16 @@ TILE_DISTANCE_RULES = RuleSet(
     ])
 
 
+def switch_notice(distance):
+    """The notice for a job whose tiles lie so close that it uses lies-in and not overlap (ticket 3.3b)."""
+    how = ("tile {earlier} and tile {later} overlap by {overlap} bases" if distance.gap < 0
+           else "only {gap} bases of the gene lie between tile {earlier} and tile {later}")
+    return ("job {job}: " + how + ", so this job uses lies-in and not overlap. With overlap one pair can be written to both "
+            "tiles and counted for both when the gap is {limit} bases or less ({read_length}-base reads, minimum mapped "
+            "length {minimum} for tile {later}). The tiles are compared by where they lie on the gene."
+            ).format(**distance.details())
+
+
 @dataclass(frozen=True)
 class Sample:
     sample_id: str
