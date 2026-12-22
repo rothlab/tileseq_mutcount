@@ -246,7 +246,8 @@ class RunJobTests(Helpers):
     def test_the_classifier_of_each_job_gets_the_rule_of_that_job(self):
         with mock.patch.object(J, "PairClassifier", wraps=J.PairClassifier) as spy:
             self.run_close()
-        rules = {tuple(tile.number for tile in call.args[0]): call.kwargs["tile_rule"] for call in spy.call_args_list}
+        calls = spy.call_args_list                 # call[0] is the arguments and call[1] the keywords (.args: 3.8 or later)
+        rules = {tuple(tile.number for tile in call[0][0]): call[1]["tile_rule"] for call in calls}
         self.assertEqual(rules, {("1", "12"): "lies-in", ("2", "11"): "overlap"})
 
     def test_the_job_that_changed_writes_no_pair_to_two_tiles(self):
